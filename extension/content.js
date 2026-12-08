@@ -295,34 +295,48 @@
     };
   }
 
+  function getActiveTabText() {
+    const activeTab = document.querySelector('[role="tab"][aria-selected="true"], .p-tab-active, .p-tablist-tab-list .p-tab[data-p-active="true"]');
+    return activeTab ? (activeTab.textContent || '').trim().toUpperCase() : '';
+  }
+
   function findBlokVRows() {
     const rows = [];
-    const seen = new Set();
+    const trs = document.querySelectorAll('tr');
 
-    document.querySelectorAll('tr').forEach((tr) => {
-      if (!isVisible(tr)) return;
-      const inputs = Array.from(tr.querySelectorAll(INPUT_SELECTOR));
-      if (inputs.length >= 16) {
-        seen.add(tr);
-        rows.push({ container: tr, inputs: inputs.slice(0, 16) });
+    for (let i = 0; i < trs.length; i += 1) {
+      const tr = trs[i];
+      const inputs = tr.querySelectorAll(INPUT_SELECTOR);
+      if (inputs.length >= 16 && isVisible(tr)) {
+        rows.push({ container: tr, inputs: Array.from(inputs).slice(0, 16) });
       }
-    });
+    }
 
+    // O(N) fallback if rows are div/grid-based instead of <tr>
     if (rows.length === 0) {
-      const allInputs = Array.from(document.querySelectorAll(INPUT_SELECTOR)).filter(isVisible);
-      for (const inp of allInputs) {
-        let parent = inp.parentElement;
-        while (parent && parent !== document.body) {
-          const count = parent.querySelectorAll(INPUT_SELECTOR).length;
-          if (count >= 16 && count <= 20) {
-            if (!seen.has(parent)) {
-              seen.add(parent);
-              rows.push({ container: parent, inputs: Array.from(parent.querySelectorAll(INPUT_SELECTOR)).slice(0, 16) });
-            }
-            break;
+      const groupCounts = new Map();
+      const allInputs = document.querySelectorAll(INPUT_SELECTOR);
+      for (let i = 0; i < allInputs.length; i += 1) {
+        const inp = allInputs[i];
+        if (!isVisible(inp)) continue;
+        // Walk up at most 4 levels to find row wrapper without calling querySelectorAll
+        let p = inp.parentElement;
+        for (let depth = 0; depth < 4 && p && p !== document.body; depth += 1) {
+          let list = groupCounts.get(p);
+          if (!list) {
+            list = [];
+            groupCounts.set(p, list);
           }
-          if (count > 20) break;
-          parent = parent.parentElement;
+          list.push(inp);
+          p = p.parentElement;
+        }
+      }
+      const usedInputs = new Set();
+      for (const [container, list] of groupCounts.entries()) {
+        if (list.length >= 16 && list.length <= 20 && !usedInputs.has(list[0])) {
+          const slice = list.slice(0, 16);
+          slice.forEach((el) => usedInputs.add(el));
+          rows.push({ container, inputs: slice });
         }
       }
     }
@@ -369,8 +383,9 @@
   function findBlokIIIRows() {
     const rows = [];
     let currentCommodity = 'Komoditas';
-    const pageText = (document.body.textContent || '').toUpperCase();
-    const isBlokIIIA = pageText.includes('III A.') || pageText.includes('SATUAN PRODUKSI');
+    const tabTxt = getActiveTabText();
+    const theadText = Array.from(document.querySelectorAll('thead')).map((el) => el.textContent || '').join(' ').toUpperCase();
+    const isBlokIIIA = tabTxt.includes('III A') || theadText.includes('SATUAN PRODUKSI');
 
     const allTrs = Array.from(document.querySelectorAll('tr')).filter(isVisible);
     for (let t = 0; t < allTrs.length; t += 1) {
@@ -518,8 +533,11 @@
    * Scan Blok VI Konsumsi Non-Makanan (Sebulan K5/K6, Setahun K7, Kode Tempat Belanja K8).
    */
   function findBlokVIRows() {
-    const pageText = (document.body.textContent || '').toUpperCase();
-    if (!pageText.includes('BLOK VI.')) return [];
+    const tabTxt = getActiveTabText();
+    const theadText = Array.from(document.querySelectorAll('thead')).map((el) => el.textContent || '').join(' ').toUpperCase();
+    if (!tabTxt.includes('BLOK VI') && !(theadText.includes('SEBULAN') && theadText.includes('SETAHUN'))) {
+      return [];
+    }
 
     const rows = [];
     document.querySelectorAll('tr').forEach((tr) => {
@@ -1235,6 +1253,8 @@
   function closePanel() {
     panel.hidden = true;
     launcher.hidden = false;
+    scannedItems = []; // Release DOM references when panel is closed
+    listEl.innerHTML = '';
     launcher.focus();
   }
 
