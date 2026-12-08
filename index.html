@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Alat bantu validasi dan penyeimbang otomatis Blok V SPDT NTP (Kode 146 & 147), berjalan 100% lokal di browser.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:;">
+  <title>SPDT NTP Validator &amp; Auto-Balancer - Blok V</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <noscript>
+    <div class="noscript-banner">
+      Aplikasi ini membutuhkan JavaScript untuk menghitung dan memvalidasi angka. Aktifkan JavaScript pada browser Anda lalu muat ulang halaman.
+    </div>
+  </noscript>
+
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="header-top">
+        <div class="brand">
+          <h1>SPDT NTP Validator</h1>
+          <p class="subtitle">Blok V: Konsumsi Rumah Tangga &bull; Kode 146 &amp; 147</p>
+        </div>
+        <div class="header-actions">
+          <details class="settings-menu">
+            <summary class="btn btn-ghost" aria-label="Pengaturan format dan navigasi">
+              Pengaturan
+            </summary>
+            <div class="settings-popover">
+              <div class="setting-group">
+                <span class="setting-label">Urutan Tab / Enter</span>
+                <label class="radio-option">
+                  <input type="radio" name="tabOrder" value="col" checked>
+                  <span>Kolom SPDT (K5→K20)</span>
+                </label>
+                <label class="radio-option">
+                  <input type="radio" name="tabOrder" value="row">
+                  <span>Per Baris (Jumlah lalu Nilai)</span>
+                </label>
+              </div>
+              <div class="setting-group">
+                <span class="setting-label">Format Salin Desimal</span>
+                <label class="radio-option">
+                  <input type="radio" name="copyDecimal" value="," checked>
+                  <span>Koma (0,16) — bawaan</span>
+                </label>
+                <label class="radio-option">
+                  <input type="radio" name="copyDecimal" value=".">
+                  <span>Titik (0.16)</span>
+                </label>
+              </div>
+              <div class="setting-group">
+                <label class="check-option">
+                  <input type="checkbox" id="copyThousandSep">
+                  <span>Sertakan titik ribuan saat salin Nilai</span>
+                </label>
+              </div>
+            </div>
+          </details>
+          <button type="button" id="btnReset" class="btn btn-secondary">Reset Form</button>
+        </div>
+      </div>
+
+      <nav class="mode-tabs" role="tablist" aria-label="Mode aplikasi">
+        <button
+          type="button"
+          role="tab"
+          id="tab-mode1"
+          class="tab-btn"
+          aria-selected="true"
+          aria-controls="panel-mode1"
+        >
+          1. Perbaiki Error (146 &amp; 147)
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="tab-mode2"
+          class="tab-btn"
+          aria-selected="false"
+          aria-controls="panel-mode2"
+          tabindex="-1"
+        >
+          2. Bagi Rata 7 Hari
+        </button>
+      </nav>
+    </header>
+
+    <main>
+      <!-- MODE 1: ERROR SOLVER & REKONSILIASI -->
+      <section id="panel-mode1" role="tabpanel" aria-labelledby="tab-mode1" class="mode-panel">
+        <div class="card input-card">
+          <div class="commodity-bar">
+            <label for="commodityInput" class="commodity-label">Komoditas (opsional):</label>
+            <input
+              type="text"
+              id="commodityInput"
+              class="commodity-input"
+              placeholder="mis. Bawang Merah, Beras, Daging Ayam"
+              autocomplete="off"
+            >
+          </div>
+
+          <div class="grid-scroll" role="region" aria-label="Tabel input Blok V kolom 5 sampai 20" tabindex="0">
+            <div class="spdt-grid" id="mode1Grid">
+              <!-- Header Row -->
+              <div class="grid-cell grid-corner" aria-hidden="true">Rincian</div>
+              <div class="grid-cell grid-head"><span class="day-name">H-1</span><span class="col-num">(5) / (6)</span></div>
+              <div class="grid-cell grid-head"><span class="day-name">H-2</span><span class="col-num">(7) / (8)</span></div>
+              <div class="grid-cell grid-head"><span class="day-name">H-3</span><span class="col-num">(9) / (10)</span></div>
+              <div class="grid-cell grid-head"><span class="day-name">H-4</span><span class="col-num">(11) / (12)</span></div>
+              <div class="grid-cell grid-head"><span class="day-name">H-5</span><span class="col-num">(13) / (14)</span></div>
+              <div class="grid-cell grid-head"><span class="day-name">H-6</span><span class="col-num">(15) / (16)</span></div>
+              <div class="grid-cell grid-head head-h7"><span class="day-name">H-7</span><span class="col-num">(17) / (18)</span></div>
+              <div class="grid-cell grid-head head-total"><span class="day-name">Total</span><span class="col-num">(19) / (20)</span></div>
+
+              <!-- Row 1: Jumlah -->
+              <div class="grid-cell grid-row-label">
+                <strong>Jumlah</strong>
+                <span class="row-unit">K5–K19</span>
+              </div>
+              <!-- Populated by app.js for clean labels & keyboard navigation -->
+            </div>
+          </div>
+
+          <div id="ambiguityBar" class="ambiguity-bar" hidden></div>
+
+          <div class="grid-meta">
+            <span id="emptyNote" class="meta-note"></span>
+            <span class="meta-shortcut">Tips: <code>Enter</code> pindah sel &bull; <code>Esc</code> hapus sel &bull; <code>Ctrl+Shift+C</code> salin solusi utama</span>
+          </div>
+        </div>
+
+        <!-- LIVE RESULTS AREA -->
+        <div id="mode1Results" class="results-area" aria-live="polite" aria-atomic="false"></div>
+      </section>
+
+      <!-- MODE 2: AUTO-GENERATOR BAGI RATA 7 HARI -->
+      <section id="panel-mode2" role="tabpanel" aria-labelledby="tab-mode2" class="mode-panel" hidden>
+        <div class="card gen-input-card">
+          <div class="gen-fields">
+            <div class="field-group">
+              <label for="genTotalQty" class="field-label">Total Jumlah Mingguan <span class="col-tag">K19</span></label>
+              <input
+                type="text"
+                id="genTotalQty"
+                class="num-input gen-input"
+                inputmode="decimal"
+                placeholder="mis. 0,25 atau 1"
+                autocomplete="off"
+                aria-invalid="false"
+              >
+              <span id="genTotalQtyErr" class="field-error" hidden></span>
+            </div>
+            <div class="field-group">
+              <label for="genTotalVal" class="field-label">Total Nilai Rupiah <span class="col-tag">K20</span></label>
+              <input
+                type="text"
+                id="genTotalVal"
+                class="num-input gen-input"
+                inputmode="decimal"
+                placeholder="mis. 4.200 atau 88000"
+                autocomplete="off"
+                aria-invalid="false"
+              >
+              <span id="genTotalValErr" class="field-error" hidden></span>
+            </div>
+          </div>
+        </div>
+
+        <div id="mode2Results" class="results-area" aria-live="polite" aria-atomic="false"></div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <span>Aturan Validasi SPDT NTP v1.1 (Blok V: Kode 146 &amp; 147)</span>
+      <span>100% lokal di browser &bull; Tanpa pengiriman data</span>
+    </footer>
+  </div>
+
+  <!-- Polite screen-reader announcer for copy & error feedback -->
+  <div id="srAnnouncer" class="visually-hidden" aria-live="polite"></div>
+
+  <!-- Fallback copy modal/toast when clipboard API is blocked -->
+  <div id="copyFallbackToast" class="copy-toast" role="status" hidden></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
