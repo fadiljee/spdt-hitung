@@ -369,6 +369,8 @@
   function findBlokIIIRows() {
     const rows = [];
     let currentCommodity = 'Komoditas';
+    const pageText = (document.body.textContent || '').toUpperCase();
+    const isBlokIIIA = pageText.includes('III A.') || pageText.includes('SATUAN PRODUKSI');
 
     const allTrs = Array.from(document.querySelectorAll('tr')).filter(isVisible);
     for (let t = 0; t < allTrs.length; t += 1) {
@@ -402,46 +404,72 @@
       if (afterInputs.length < 5) continue;
 
       // Before Periode Panen on the first monthly row: [K3, K4 (Luas Tanam), K5 (Luas Panen)]
-      const k4Input = beforeInputs.length >= 3 ? beforeInputs[1] : null;
-      const k5Input = beforeInputs.length >= 3 ? beforeInputs[2] : null;
+      const hasFirstRowCols = beforeInputs.length >= 3;
+      const k4Input = hasFirstRowCols ? beforeInputs[1] : null;
+      const k5Input = hasFirstRowCols ? beforeInputs[2] : null;
       const k4 = k4Input ? readInputCenti(k4Input, 'qty') : null;
       const k5 = k5Input ? readInputCenti(k5Input, 'qty') : null;
 
-      const k7Input = afterInputs[0];
-      const k8Input = afterInputs[1];
-      const k10Input = afterInputs[3];
-      const k11Input = afterInputs[4];
+      // On Blok III A (Hortikultura), the first monthly row has an extra K7 (Satuan Produksi 1-4)
+      // right after Periode Panen, shifting [Dipanen, Dijual, Nilai, Dikonsumsi, Lainnya] by +1.
+      const hasSatuanProd = isBlokIIIA && hasFirstRowCols && afterInputs.length >= 6;
+      const offset = hasSatuanProd ? 1 : 0;
 
-      const k7 = readInputCenti(k7Input, 'qty');
-      const k8 = readInputCenti(k8Input, 'qty');
-      const k10 = readInputCenti(k10Input, 'qty');
-      const k11 = readInputCenti(k11Input, 'qty');
+      const satProdInput = hasSatuanProd ? afterInputs[0] : null;
+      const satProd = satProdInput ? readInputCenti(satProdInput, 'qty') : null;
 
-      const sumUse = k8.value + k10.value + k11.value;
-      const diff067 = k7.value - sumUse;
-      const e067 = diff067 !== 0;
-      const k8ForK7 = k7.value - k10.value - k11.value;
+      const dipanenInput = afterInputs[offset + 0];
+      const dijualInput = afterInputs[offset + 1];
+      const konsumsiInput = afterInputs[offset + 3];
+      const lainnyaInput = afterInputs[offset + 4];
+      const statusLahanInput = hasFirstRowCols && afterInputs[offset + 5] ? afterInputs[offset + 5] : null;
+
+      const dipanen = readInputCenti(dipanenInput, 'qty');
+      const dijual = readInputCenti(dijualInput, 'qty');
+      const konsumsi = readInputCenti(konsumsiInput, 'qty');
+      const lainnya = readInputCenti(lainnyaInput, 'qty');
+      const statusLahan = statusLahanInput ? readInputCenti(statusLahanInput, 'qty') : null;
+
+      const dipanenCol = isBlokIIIA ? 'K8' : 'K7';
+      const dijualCol = isBlokIIIA ? 'K9' : 'K8';
+      const sumColsLabel = isBlokIIIA ? 'K9+K11+K12' : 'K8+K10+K11';
+      const statusCol = isBlokIIIA ? 'K13' : 'K12';
+
+      const sumUse = dijual.value + konsumsi.value + lainnya.value;
+      const diffProd = dipanen.value - sumUse;
+      const eProd = diffProd !== 0;
+      const dijualForDipanen = dipanen.value - konsumsi.value - lainnya.value;
+
+      // Kode 046 (Blok III A Satuan Produksi B3AK7 must be integer 1..4)
+      const satVal = satProd ? satProd.value / 100 : null;
+      const e046 = Boolean(
+        satProd && (satProd.isInvalid || (!satProd.empty && (!Number.isInteger(satVal) || satVal < 1 || satVal > 4))),
+      );
 
       // Kode 065 (Luas Tanam B3K4 kosong/0) & Kode 066 (Luas Panen B3K5 kosong/0 atau > B3K4)
-      const e065 = Boolean(k4 && (k4.isInvalid || (k4.value <= 0 && (k7.value > 0 || sumUse > 0))));
-      const e066 = Boolean(k5 && (k5.isInvalid || (k5.value <= 0 && (k7.value > 0 || sumUse > 0)) || (k4 && k4.value > 0 && k5.value > k4.value)));
+      const e065 = Boolean(k4 && (k4.isInvalid || (k4.value <= 0 && (dipanen.value > 0 || sumUse > 0))));
+      const e066 = Boolean(k5 && (k5.isInvalid || (k5.value <= 0 && (dipanen.value > 0 || sumUse > 0)) || (k4 && k4.value > 0 && k5.value > k4.value)));
 
-      // Catch ANY remaining p-invalid inputs on this row (e.g. K3, K9, K12+)
-      const otherInvalid = Array.from(tr.querySelectorAll(INVALID_SELECTOR)).filter(
-        (el) => el !== k4Input && el !== k5Input && el !== k7Input && el !== k8Input && el !== k10Input && el !== k11Input,
-      );
+      // Kode 062 (Status Lahan K13/K12 flagged invalid -> needs Pajak/PBB in Blok IV)
+      const e062 = Boolean(statusLahan && statusLahan.isInvalid);
+
+      const knownSet = new Set([k4Input, k5Input, satProdInput, dipanenInput, dijualInput, konsumsiInput, lainnyaInput, statusLahanInput].filter(Boolean));
+      const otherInvalid = Array.from(tr.querySelectorAll(INVALID_SELECTOR)).filter((el) => !knownSet.has(el));
 
       const invalidCols = [];
       if (k4 && k4.isInvalid) invalidCols.push('K4');
       if (k5 && k5.isInvalid) invalidCols.push('K5');
-      if (k7.isInvalid) invalidCols.push('K7');
-      if (k8.isInvalid) invalidCols.push('K8');
-      if (k10.isInvalid) invalidCols.push('K10');
-      if (k11.isInvalid) invalidCols.push('K11');
+      if (satProd && satProd.isInvalid) invalidCols.push('K7');
+      if (dipanen.isInvalid) invalidCols.push(dipanenCol);
+      if (dijual.isInvalid) invalidCols.push(dijualCol);
+      if (konsumsi.isInvalid) invalidCols.push(isBlokIIIA ? 'K11' : 'K10');
+      if (lainnya.isInvalid) invalidCols.push(isBlokIIIA ? 'K12' : 'K11');
+      if (statusLahan && statusLahan.isInvalid) invalidCols.push(statusCol);
       if (otherInvalid.length > 0) invalidCols.push(`${otherInvalid.length} kolom lain`);
 
       rows.push({
         kind: 'blok3',
+        isBlokIIIA,
         index: rows.length,
         container: tr,
         commodity: currentCommodity,
@@ -449,27 +477,36 @@
         inputs: {
           k4: k4Input,
           k5: k5Input,
-          k7: k7Input,
-          k8: k8Input,
-          k10: k10Input,
-          k11: k11Input,
+          satProd: satProdInput,
+          k7: dipanenInput,
+          k8: dijualInput,
+          k10: konsumsiInput,
+          k11: lainnyaInput,
+          statusLahan: statusLahanInput,
           firstInvalid: tr.querySelector(INVALID_SELECTOR),
         },
         data: {
           k4: k4 ? k4.value : null,
           k5: k5 ? k5.value : null,
-          k7: k7.value,
-          k8: k8.value,
-          k10: k10.value,
-          k11: k11.value,
+          satProd: satProd ? satProd.value : null,
+          k7: dipanen.value,
+          k8: dijual.value,
+          k10: konsumsi.value,
+          k11: lainnya.value,
           sumUse,
-          diff067,
+          diff067: diffProd,
+          dipanenCol,
+          dijualCol,
+          sumColsLabel,
+          statusCol,
+          e046,
+          e062,
           e065,
           e066,
-          e067,
-          k8ForK7,
+          e067: eProd,
+          k8ForK7: dijualForDipanen,
           invalidCols,
-          hasError: e065 || e066 || e067 || invalidCols.length > 0,
+          hasError: e046 || e062 || e065 || e066 || eProd || invalidCols.length > 0,
         },
       });
     }
@@ -943,7 +980,10 @@
     if (blok3.length > 0) {
       activeMode = 'blok3';
       scannedItems = blok3;
-      contextEl.textContent = 'Blok III: Produksi (Kode 065, 066, 067)';
+      const isIIIA = blok3[0]?.isBlokIIIA;
+      contextEl.textContent = isIIIA
+        ? 'Blok III A: Hortikultura (Kode 046, 062, 065, 066, 067)'
+        : 'Blok III: Produksi (Kode 065, 066, 067)';
       renderBlokIII(blok3);
       return;
     }
@@ -976,14 +1016,16 @@
   }
 
   function renderBlokIII(items) {
+    const isIIIA = items[0]?.isBlokIIIA;
+    const dipanenCol = isIIIA ? 'K8' : 'K7';
     const errored = items.filter((it) => it.data.hasError);
     const fixable067 = items.filter((it) => it.data.e067);
     summaryEl.textContent = `${items.length} baris bulanan dipindai, ${errored.length} bermasalah.`;
     btnAutoFix.disabled = fixable067.length === 0;
-    btnAutoFix.textContent = `Perbaiki K7 Semua (${fixable067.length})`;
+    btnAutoFix.textContent = `Perbaiki ${dipanenCol} Semua (${fixable067.length})`;
 
     if (errored.length === 0) {
-      listEl.innerHTML = '<div class="empty ok">Semua baris Blok III yang terlihat sudah valid (0 error Kode 065, 066, 067).</div>';
+      listEl.innerHTML = `<div class="empty ok">Semua baris ${isIIIA ? 'Blok III A' : 'Blok III'} yang terlihat sudah valid.</div>`;
       return;
     }
 
@@ -992,8 +1034,18 @@
       const traces = [];
       const actions = [];
 
+      if (d.e046) {
+        traces.push(`<div class="trace">Kode 046 | Satuan Produksi (B3AK7: ${formatScaled(d.satProd)}) harus kode 1-4 (1: Kg, 2: Tangkai, 3: Pohon, 4: Rumpun).</div>`);
+        if (item.inputs.satProd) {
+          actions.push(`<button type="button" class="btn btn-sm btn-primary" data-act="b3-sat" data-val="100" data-idx="${item.index}">Set 1 (Kg)</button>`);
+          actions.push(`<button type="button" class="btn btn-sm" data-act="b3-sat" data-val="200" data-idx="${item.index}">Set 2 (Tangkai)</button>`);
+          actions.push(`<button type="button" class="btn btn-sm" data-act="b3-sat" data-val="300" data-idx="${item.index}">Set 3 (Pohon)</button>`);
+          actions.push(`<button type="button" class="btn btn-sm" data-act="b3-sat" data-val="400" data-idx="${item.index}">Set 4 (Rumpun)</button>`);
+        }
+      }
+
       if (d.e065) {
-        traces.push(`<div class="trace">Kode 065 | Luas Tanam (B3K4) kosong atau 0. Wajib diisi sesuai kuesioner.</div>`);
+        traces.push(`<div class="trace">Kode 065 | Luas Tanam (K4) kosong atau 0. Wajib diisi sesuai kuesioner.</div>`);
         if (item.inputs.k4) {
           actions.push(`<button type="button" class="btn btn-sm" data-act="b3-focus-k4" data-idx="${item.index}">Isi K4 Luas Tanam</button>`);
         }
@@ -1002,8 +1054,8 @@
       if (d.e066) {
         const overK4 = d.k4 !== null && d.k4 > 0 && d.k5 !== null && d.k5 > d.k4;
         const msg = overK4
-          ? `Kode 066 | Luas Panen (B3K5: ${formatScaled(d.k5)}) melebihi Luas Tanam (B3K4: ${formatScaled(d.k4)}).`
-          : 'Kode 066 | Luas Panen (B3K5) kosong atau 0. Wajib diisi sesuai kuesioner.';
+          ? `Kode 066 | Luas Panen (K5: ${formatScaled(d.k5)}) melebihi Luas Tanam (K4: ${formatScaled(d.k4)}).`
+          : 'Kode 066 | Luas Panen (K5) kosong atau 0. Wajib diisi sesuai kuesioner.';
         traces.push(`<div class="trace">${msg}</div>`);
         if (overK4) {
           actions.push(`<button type="button" class="btn btn-sm btn-primary" data-act="b3-k5-eq-k4" data-idx="${item.index}">Samakan K5 jadi ${formatScaled(d.k4)}</button>`);
@@ -1013,10 +1065,17 @@
       }
 
       if (d.e067) {
-        traces.push(`<div class="trace">Kode 067 | K7: ${formatScaled(d.k7)}, K8+K10+K11: ${formatScaled(d.sumUse)}, selisih: ${formatScaled(d.diff067, { signed: true })}</div>`);
-        actions.push(`<button type="button" class="btn btn-sm btn-primary" data-act="b3-k7" data-idx="${item.index}">Ubah K7 jadi ${formatScaled(d.sumUse)}</button>`);
+        traces.push(`<div class="trace">Kode 067 | ${d.dipanenCol}: ${formatScaled(d.k7)}, ${d.sumColsLabel}: ${formatScaled(d.sumUse)}, selisih: ${formatScaled(d.diff067, { signed: true })}</div>`);
+        actions.push(`<button type="button" class="btn btn-sm btn-primary" data-act="b3-k7" data-idx="${item.index}">Ubah ${d.dipanenCol} jadi ${formatScaled(d.sumUse)}</button>`);
         if (d.k8ForK7 >= 0) {
-          actions.push(`<button type="button" class="btn btn-sm" data-act="b3-k8" data-idx="${item.index}">Ubah K8 jadi ${formatScaled(d.k8ForK7)}</button>`);
+          actions.push(`<button type="button" class="btn btn-sm" data-act="b3-k8" data-idx="${item.index}">Ubah ${d.dijualCol} jadi ${formatScaled(d.k8ForK7)}</button>`);
+        }
+      }
+
+      if (d.e062) {
+        traces.push(`<div class="warn">Kode 062 | Status Lahan (${d.statusCol}) milik sendiri, namun belum ada pengeluaran Pajak/PBB (kode 3207003 atau 3207004) di tab Blok IV.</div>`);
+        if (item.inputs.statusLahan) {
+          actions.push(`<button type="button" class="btn btn-sm" data-act="b3-focus-status" data-idx="${item.index}">Lihat ${d.statusCol}</button>`);
         }
       }
 
@@ -1254,6 +1313,12 @@
       btn.disabled = true;
       await setPrimeVueInput(item.inputs.k5, item.data.k4, 'qty');
       renderScan();
+    } else if (act === 'b3-sat') {
+      btn.disabled = true;
+      await setPrimeVueInput(item.inputs.satProd, Number(btn.dataset.val), 'qty');
+      renderScan();
+    } else if (act === 'b3-focus-status') {
+      highlightElement(item.container, item.inputs.statusLahan);
     } else if (act === 'goto-b6') {
       const targetInput = item.data.invalidInputs[0]?.el || item.inputs.k7;
       highlightElement(item.container, targetInput);
