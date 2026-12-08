@@ -392,10 +392,20 @@
       }
       if (!periodeCell) continue;
 
-      const afterInputs = Array.from(tr.querySelectorAll(INPUT_SELECTOR)).filter(
+      const allRowInputs = Array.from(tr.querySelectorAll(INPUT_SELECTOR));
+      const beforeInputs = allRowInputs.filter(
+        (inp) => Boolean(periodeCell.compareDocumentPosition(inp) & Node.DOCUMENT_POSITION_PRECEDING),
+      );
+      const afterInputs = allRowInputs.filter(
         (inp) => Boolean(periodeCell.compareDocumentPosition(inp) & Node.DOCUMENT_POSITION_FOLLOWING),
       );
       if (afterInputs.length < 5) continue;
+
+      // Before Periode Panen on the first monthly row: [K3, K4 (Luas Tanam), K5 (Luas Panen)]
+      const k4Input = beforeInputs.length >= 3 ? beforeInputs[1] : null;
+      const k5Input = beforeInputs.length >= 3 ? beforeInputs[2] : null;
+      const k4 = k4Input ? readInputCenti(k4Input, 'qty') : null;
+      const k5 = k5Input ? readInputCenti(k5Input, 'qty') : null;
 
       const k7Input = afterInputs[0];
       const k8Input = afterInputs[1];
@@ -411,11 +421,24 @@
       const diff067 = k7.value - sumUse;
       const e067 = diff067 !== 0;
       const k8ForK7 = k7.value - k10.value - k11.value;
+
+      // Kode 065 (Luas Tanam B3K4 kosong/0) & Kode 066 (Luas Panen B3K5 kosong/0 atau > B3K4)
+      const e065 = Boolean(k4 && (k4.isInvalid || (k4.value <= 0 && (k7.value > 0 || sumUse > 0))));
+      const e066 = Boolean(k5 && (k5.isInvalid || (k5.value <= 0 && (k7.value > 0 || sumUse > 0)) || (k4 && k4.value > 0 && k5.value > k4.value)));
+
+      // Catch ANY remaining p-invalid inputs on this row (e.g. K3, K9, K12+)
+      const otherInvalid = Array.from(tr.querySelectorAll(INVALID_SELECTOR)).filter(
+        (el) => el !== k4Input && el !== k5Input && el !== k7Input && el !== k8Input && el !== k10Input && el !== k11Input,
+      );
+
       const invalidCols = [];
+      if (k4 && k4.isInvalid) invalidCols.push('K4');
+      if (k5 && k5.isInvalid) invalidCols.push('K5');
       if (k7.isInvalid) invalidCols.push('K7');
       if (k8.isInvalid) invalidCols.push('K8');
       if (k10.isInvalid) invalidCols.push('K10');
       if (k11.isInvalid) invalidCols.push('K11');
+      if (otherInvalid.length > 0) invalidCols.push(`${otherInvalid.length} kolom lain`);
 
       rows.push({
         kind: 'blok3',
@@ -423,8 +446,31 @@
         container: tr,
         commodity: currentCommodity,
         periode: periodeText,
-        inputs: { k7: k7Input, k8: k8Input, k10: k10Input, k11: k11Input },
-        data: { k7: k7.value, k8: k8.value, k10: k10.value, k11: k11.value, sumUse, diff067, e067, k8ForK7, invalidCols },
+        inputs: {
+          k4: k4Input,
+          k5: k5Input,
+          k7: k7Input,
+          k8: k8Input,
+          k10: k10Input,
+          k11: k11Input,
+          firstInvalid: tr.querySelector(INVALID_SELECTOR),
+        },
+        data: {
+          k4: k4 ? k4.value : null,
+          k5: k5 ? k5.value : null,
+          k7: k7.value,
+          k8: k8.value,
+          k10: k10.value,
+          k11: k11.value,
+          sumUse,
+          diff067,
+          e065,
+          e066,
+          e067,
+          k8ForK7,
+          invalidCols,
+          hasError: e065 || e066 || e067 || invalidCols.length > 0,
+        },
       });
     }
 
@@ -897,7 +943,7 @@
     if (blok3.length > 0) {
       activeMode = 'blok3';
       scannedItems = blok3;
-      contextEl.textContent = 'Blok III: Produksi (Kode 067)';
+      contextEl.textContent = 'Blok III: Produksi (Kode 065, 066, 067)';
       renderBlokIII(blok3);
       return;
     }
@@ -930,46 +976,62 @@
   }
 
   function renderBlokIII(items) {
-    const errored = items.filter((it) => it.data.e067 || it.data.invalidCols.length > 0);
-    const fixable = items.filter((it) => it.data.e067);
+    const errored = items.filter((it) => it.data.hasError);
+    const fixable067 = items.filter((it) => it.data.e067);
     summaryEl.textContent = `${items.length} baris bulanan dipindai, ${errored.length} bermasalah.`;
-    btnAutoFix.disabled = fixable.length === 0;
-    btnAutoFix.textContent = `Perbaiki K7 Semua (${fixable.length})`;
+    btnAutoFix.disabled = fixable067.length === 0;
+    btnAutoFix.textContent = `Perbaiki K7 Semua (${fixable067.length})`;
 
     if (errored.length === 0) {
-      listEl.innerHTML = '<div class="empty ok">Semua baris Blok III yang terlihat sudah valid (0 error Kode 067).</div>';
+      listEl.innerHTML = '<div class="empty ok">Semua baris Blok III yang terlihat sudah valid (0 error Kode 065, 066, 067).</div>';
       return;
     }
 
     listEl.innerHTML = errored.map((item) => {
       const d = item.data;
-      if (!d.e067) {
-        return `
-          <div class="row">
-            <div class="row-head">
-              <div class="row-name">${escapeHtml(item.commodity)} <span class="row-meta">(${escapeHtml(item.periode)})</span></div>
-              <button type="button" class="btn-link" data-act="goto" data-idx="${item.index}">Lihat</button>
-            </div>
-            <div class="trace trace-info">Hitung valid (K7 = K8+K10+K11), namun SPDT masih menandai merah (${d.invalidCols.join(', ')}). Tekan Simpan untuk validasi ulang.</div>
-          </div>
-        `;
+      const traces = [];
+      const actions = [];
+
+      if (d.e065) {
+        traces.push(`<div class="trace">Kode 065 | Luas Tanam (B3K4) kosong atau 0. Wajib diisi sesuai kuesioner.</div>`);
+        if (item.inputs.k4) {
+          actions.push(`<button type="button" class="btn btn-sm" data-act="b3-focus-k4" data-idx="${item.index}">Isi K4 Luas Tanam</button>`);
+        }
       }
 
-      const fixK8Btn = d.k8ForK7 >= 0
-        ? `<button type="button" class="btn btn-sm" data-act="b3-k8" data-idx="${item.index}">Ubah K8 jadi ${formatScaled(d.k8ForK7)}</button>`
-        : '';
+      if (d.e066) {
+        const overK4 = d.k4 !== null && d.k4 > 0 && d.k5 !== null && d.k5 > d.k4;
+        const msg = overK4
+          ? `Kode 066 | Luas Panen (B3K5: ${formatScaled(d.k5)}) melebihi Luas Tanam (B3K4: ${formatScaled(d.k4)}).`
+          : 'Kode 066 | Luas Panen (B3K5) kosong atau 0. Wajib diisi sesuai kuesioner.';
+        traces.push(`<div class="trace">${msg}</div>`);
+        if (overK4) {
+          actions.push(`<button type="button" class="btn btn-sm btn-primary" data-act="b3-k5-eq-k4" data-idx="${item.index}">Samakan K5 jadi ${formatScaled(d.k4)}</button>`);
+        } else if (item.inputs.k5) {
+          actions.push(`<button type="button" class="btn btn-sm" data-act="b3-focus-k5" data-idx="${item.index}">Isi K5 Luas Panen</button>`);
+        }
+      }
+
+      if (d.e067) {
+        traces.push(`<div class="trace">Kode 067 | K7: ${formatScaled(d.k7)}, K8+K10+K11: ${formatScaled(d.sumUse)}, selisih: ${formatScaled(d.diff067, { signed: true })}</div>`);
+        actions.push(`<button type="button" class="btn btn-sm btn-primary" data-act="b3-k7" data-idx="${item.index}">Ubah K7 jadi ${formatScaled(d.sumUse)}</button>`);
+        if (d.k8ForK7 >= 0) {
+          actions.push(`<button type="button" class="btn btn-sm" data-act="b3-k8" data-idx="${item.index}">Ubah K8 jadi ${formatScaled(d.k8ForK7)}</button>`);
+        }
+      }
+
+      if (traces.length === 0 && d.invalidCols.length > 0) {
+        traces.push(`<div class="trace trace-info">Ditandai merah oleh SPDT (${d.invalidCols.join(', ')}). Tekan Simpan untuk validasi ulang atau periksa kolom terkait.</div>`);
+      }
 
       return `
         <div class="row">
           <div class="row-head">
             <div class="row-name">${escapeHtml(item.commodity)} <span class="row-meta">(${escapeHtml(item.periode)})</span></div>
-            <button type="button" class="btn-link" data-act="goto" data-idx="${item.index}">Lihat</button>
+            <button type="button" class="btn-link" data-act="goto-b3" data-idx="${item.index}">Lihat</button>
           </div>
-          <div class="trace">Kode 067 | K7: ${formatScaled(d.k7)}, K8+K10+K11: ${formatScaled(d.sumUse)}, selisih: ${formatScaled(d.diff067, { signed: true })}</div>
-          <div class="actions">
-            <button type="button" class="btn btn-sm btn-primary" data-act="b3-k7" data-idx="${item.index}">Ubah K7 jadi ${formatScaled(d.sumUse)}</button>
-            ${fixK8Btn}
-          </div>
+          ${traces.join('')}
+          ${actions.length ? `<div class="actions">${actions.join('')}</div>` : ''}
         </div>
       `;
     }).join('');
@@ -1182,6 +1244,16 @@
     const act = btn.dataset.act;
     if (act === 'goto') {
       highlightElement(item.container);
+    } else if (act === 'goto-b3') {
+      highlightElement(item.container, item.inputs.firstInvalid || item.inputs.k7);
+    } else if (act === 'b3-focus-k4') {
+      highlightElement(item.container, item.inputs.k4);
+    } else if (act === 'b3-focus-k5') {
+      highlightElement(item.container, item.inputs.k5);
+    } else if (act === 'b3-k5-eq-k4') {
+      btn.disabled = true;
+      await setPrimeVueInput(item.inputs.k5, item.data.k4, 'qty');
+      renderScan();
     } else if (act === 'goto-b6') {
       const targetInput = item.data.invalidInputs[0]?.el || item.inputs.k7;
       highlightElement(item.container, targetInput);
