@@ -1,7 +1,7 @@
 (() => {
   const HOST_ID = 'spdt-ntp-helper-host';
 
-  // If already injected, just toggle visibility and re-scan
+  // If already injected, toggle visibility and re-scan
   if (window.__spdtHelperToggle) {
     window.__spdtHelperToggle();
     return;
@@ -14,7 +14,6 @@
     ROUNDING_DIFF_RATIO: 0.05,
     COMMA_RATIO_TOLERANCE: 0.15,
     PRICE_RATIO_MAX: 1.25,
-    H7_DEVIATION_WARN: 0.50,
   };
 
   const DAY_LABELS = ['H-1', 'H-2', 'H-3', 'H-4', 'H-5', 'H-6', 'H-7'];
@@ -39,7 +38,7 @@
   function formatIntDots(n) {
     const neg = n < 0;
     const grouped = Math.abs(Math.trunc(n)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-    return neg ? `−${grouped}` : grouped;
+    return neg ? `-${grouped}` : grouped;
   }
 
   function formatQty(centi, { signed = false, thousandSep = true } = {}) {
@@ -50,7 +49,7 @@
     const intStr = thousandSep ? formatIntDots(intPart) : String(intPart);
     const fracStr = String(fracPart).padStart(2, '0').replace(/0+$/, '');
     const body = fracStr ? `${intStr},${fracStr}` : intStr;
-    if (neg) return `−${body}`;
+    if (neg) return `-${body}`;
     if (signed && centi > 0) return `+${body}`;
     return body;
   }
@@ -59,7 +58,7 @@
     const neg = rp < 0;
     const abs = Math.abs(Math.round(rp));
     const body = thousandSep ? formatIntDots(abs) : String(abs);
-    if (neg) return `−${body}`;
+    if (neg) return `-${body}`;
     if (signed && rp > 0) return `+${body}`;
     return body;
   }
@@ -115,7 +114,6 @@
     const rawVal = (el.value || '').trim();
     if (rawVal === '') return { empty: true, value: 0 };
 
-    // PrimeVue InputNumber exposes exact unformatted number in aria-valuenow
     const ariaNow = el.getAttribute('aria-valuenow');
     if (ariaNow !== null && ariaNow.trim() !== '' && !Number.isNaN(Number(ariaNow))) {
       if (type === 'qty') {
@@ -221,9 +219,9 @@
         if (med <= 0) continue;
         const r = item.q / med;
         if (isNearFactor(r, 10, CONFIG.COMMA_RATIO_TOLERANCE)) {
-          commaWarnings.push(`Cek ${DAY_LABELS[item.i]} (K${QTY_COLS[item.i]}): ${formatQty(item.q)} kemungkinan ${formatQty(Math.round(item.q / 10))}`);
+          commaWarnings.push(`Periksa ${DAY_LABELS[item.i]} (K${QTY_COLS[item.i]}): ${formatQty(item.q)} kemungkinan ${formatQty(Math.round(item.q / 10))}`);
         } else if (isNearFactor(r, 0.1, CONFIG.COMMA_RATIO_TOLERANCE)) {
-          commaWarnings.push(`Cek ${DAY_LABELS[item.i]} (K${QTY_COLS[item.i]}): ${formatQty(item.q)} kemungkinan ${formatQty(Math.round(item.q * 10))}`);
+          commaWarnings.push(`Periksa ${DAY_LABELS[item.i]} (K${QTY_COLS[item.i]}): ${formatQty(item.q)} kemungkinan ${formatQty(Math.round(item.q * 10))}`);
         }
       }
     }
@@ -235,7 +233,7 @@
       const maxP = Math.max(...vals);
       priceRatio = minP > 0 ? maxP / minP : 1;
       if (priceRatio > 1.05) {
-        priceWarnings.push(`Beda harga satuan: Rp ${formatVal(Math.round(minP))} vs Rp ${formatVal(Math.round(maxP))}/satuan`);
+        priceWarnings.push(`Beda harga satuan antarhari: Rp ${formatVal(Math.round(minP))} dan Rp ${formatVal(Math.round(maxP))}`);
       }
     }
 
@@ -322,7 +320,7 @@
         .map((el) => (el.textContent || '').trim())
         .filter(Boolean);
 
-      const commodity = labels[0] || `Baris #${idx + 1}`;
+      const commodity = labels[0] || `Baris ${idx + 1}`;
       const unit = labels[1] || '';
 
       const qty = [];
@@ -354,12 +352,6 @@
     });
   }
 
-  /**
-   * Scan Blok III Produksi (Kode 067):
-   * B3K7 (Produksi Dipanen/Dihasilkan) == B3K8 (Dijual) + B3K10 (Dikonsumsi Sendiri) + B3K11 (Lainnya).
-   * Identifies each monthly row by its Periode Panen cell ("Oktober 2025", etc.),
-   * then maps the first 5 enabled InputNumber inputs AFTER that cell to [K7, K8, K9, K10, K11].
-   */
   function findBlokIIIRows() {
     const rows = [];
     let currentCommodity = 'Komoditas';
@@ -368,13 +360,11 @@
     for (let t = 0; t < allTrs.length; t += 1) {
       const tr = allTrs[t];
 
-      // Track nearest commodity dropdown above/inside this block
       const combo = tr.querySelector('.p-select-label, .p-dropdown-label, [role="combobox"]');
       if (combo && (combo.textContent || '').trim()) {
         currentCommodity = combo.textContent.trim();
       }
 
-      // Find Periode Panen cell matching "Bulan YYYY"
       const cells = Array.from(tr.children);
       let periodeCell = null;
       let periodeText = '';
@@ -388,7 +378,6 @@
       }
       if (!periodeCell) continue;
 
-      // Collect enabled InputNumber inputs appearing AFTER the Periode Panen cell
       const afterInputs = Array.from(tr.querySelectorAll(INPUT_SELECTOR)).filter(
         (inp) => Boolean(periodeCell.compareDocumentPosition(inp) & Node.DOCUMENT_POSITION_FOLLOWING),
       );
@@ -396,7 +385,6 @@
 
       const k7Input = afterInputs[0];
       const k8Input = afterInputs[1];
-      // afterInputs[2] is K9 (Nilai 000 Rp)
       const k10Input = afterInputs[3];
       const k11Input = afterInputs[4];
 
@@ -436,8 +424,8 @@
 
   async function setPrimeVueInput(el, numericValue, type) {
     const formatted = type === 'qty'
-      ? formatQty(numericValue, { thousandSep: false }).replace('−', '-')
-      : formatVal(numericValue, { thousandSep: false }).replace('−', '-');
+      ? formatQty(numericValue, { thousandSep: false })
+      : formatVal(numericValue, { thousandSep: false });
 
     el.focus();
     nativeValueSetter.call(el, formatted);
@@ -451,8 +439,8 @@
     el.blur();
 
     const prevOutline = el.style.outline;
-    el.style.outline = '3px solid #22c55e';
-    setTimeout(() => { el.style.outline = prevOutline; }, 1600);
+    el.style.outline = '2px solid #10b981';
+    setTimeout(() => { el.style.outline = prevOutline; }, 1400);
 
     await sleep(60);
     const verify = readInputNumber(el, type);
@@ -498,11 +486,27 @@
   function highlightRow(container) {
     container.scrollIntoView({ behavior: 'smooth', block: 'center' });
     const prevOutline = container.style.outline;
-    container.style.outline = '3px solid #3b82f6';
-    setTimeout(() => { container.style.outline = prevOutline; }, 1800);
+    container.style.outline = '2px solid #10b981';
+    setTimeout(() => { container.style.outline = prevOutline; }, 1600);
   }
 
-  // --- Shadow DOM Floating Panel UI ---
+  // Detect whether SPDT NTP page is currently in dark mode
+  function detectPageDark() {
+    const root = document.documentElement;
+    if (root.classList.contains('dark') || root.classList.contains('p-dark') || root.classList.contains('app-dark')) {
+      return true;
+    }
+    const bg = getComputedStyle(document.body).backgroundColor;
+    const match = bg && bg.match(/\d+/g);
+    if (match && match.length >= 3) {
+      const [r, g, b] = match.map(Number);
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b);
+      return lum < 128;
+    }
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  }
+
+  // --- Shadow DOM Panel UI (matches SPDT NTP neutral zinc + emerald palette) ---
   const host = document.createElement('div');
   host.id = HOST_ID;
   host.style.position = 'fixed';
@@ -514,118 +518,349 @@
   const shadow = host.attachShadow({ mode: 'open' });
   shadow.innerHTML = `
     <style>
-      :host { all: initial; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #e8edf3; }
+      :host {
+        all: initial;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        font-size: 13px;
+        line-height: 1.4;
+      }
+
+      .root {
+        --bg: #ffffff;
+        --surface: #f8fafc;
+        --text: #18181b;
+        --muted: #52525b;
+        --border: #d4d4d8;
+        --border-subtle: #e4e4e7;
+        --accent: #059669;
+        --accent-hover: #047857;
+        --accent-text: #ffffff;
+        --err: #b91c1c;
+        --err-bg: #fef2f2;
+        --warn: #92400e;
+        --warn-bg: #fffbeb;
+        --focus: #059669;
+        color: var(--text);
+      }
+
+      .root.dark {
+        --bg: #18181b;
+        --surface: #202024;
+        --text: #f4f4f5;
+        --muted: #a1a1aa;
+        --border: #3f3f46;
+        --border-subtle: #2e2e33;
+        --accent: #10b981;
+        --accent-hover: #059669;
+        --accent-text: #052e16;
+        --err: #fca5a5;
+        --err-bg: #2f1515;
+        --warn: #fcd34d;
+        --warn-bg: #2b210c;
+        --focus: #10b981;
+      }
+
       * { box-sizing: border-box; }
-      .fab {
-        display: inline-flex; align-items: center; gap: 8px;
-        background: #1456b8; color: #fff; border: none; border-radius: 999px;
-        padding: 10px 16px; font-size: 13px; font-weight: 700; cursor: pointer;
-        box-shadow: 0 6px 20px rgba(0,0,0,0.35);
+
+      button {
+        font-family: inherit;
+        cursor: pointer;
       }
-      .fab:hover { background: #1d66d4; }
+
+      button:disabled {
+        cursor: not-allowed;
+      }
+
+      button:focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: 2px;
+      }
+
+      .launcher {
+        background: var(--bg);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 9px 14px;
+        font-size: 13px;
+        font-weight: 600;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+      }
+
+      .launcher:hover {
+        background: var(--surface);
+        border-color: var(--accent);
+      }
+
+      .launcher[hidden],
+      .panel[hidden] {
+        display: none;
+      }
+
       .panel {
-        width: 420px; max-width: calc(100vw - 24px); max-height: calc(100vh - 80px);
-        background: #18202c; border: 1px solid #334155; border-radius: 12px;
-        box-shadow: 0 14px 36px rgba(0,0,0,0.5); display: flex; flex-direction: column; overflow: hidden;
+        width: 400px;
+        max-width: calc(100vw - 24px);
+        max-height: calc(100vh - 64px);
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
       }
-      .panel[hidden] { display: none; }
-      .hdr {
-        display: flex; align-items: center; justify-content: space-between;
-        padding: 12px 14px; background: #0f172a; border-bottom: 1px solid #334155;
+
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 12px 14px;
+        border-bottom: 1px solid var(--border-subtle);
       }
-      .hdr h2 { margin: 0; font-size: 14px; font-weight: 700; color: #f8fafc; }
-      .hdr-sub { font-size: 11px; color: #94a3b8; }
-      .icon-btn {
-        background: transparent; border: 1px solid #334155; color: #cbd5e1;
-        border-radius: 6px; padding: 4px 9px; cursor: pointer; font-size: 12px;
+
+      .title {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 700;
+        color: var(--text);
       }
-      .icon-btn:hover { background: #1e293b; color: #fff; }
+
+      .context {
+        margin-top: 2px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .btn-close {
+        background: transparent;
+        color: var(--muted);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: 500;
+        min-height: 30px;
+      }
+
+      .btn-close:hover {
+        color: var(--text);
+        background: var(--surface);
+      }
+
       .toolbar {
-        display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px;
-        background: #1e293b; border-bottom: 1px solid #334155;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 14px;
+        background: var(--surface);
+        border-bottom: 1px solid var(--border-subtle);
       }
+
       .btn {
-        border: none; border-radius: 7px; padding: 7px 11px; font-size: 12px;
-        font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+        border-radius: 5px;
+        padding: 6px 12px;
+        font-size: 12px;
+        font-weight: 600;
+        min-height: 34px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text);
       }
-      .btn-primary { background: #2563eb; color: #fff; }
-      .btn-primary:hover { background: #1d4ed8; }
-      .btn-ok { background: #16a34a; color: #fff; }
-      .btn-ok:hover { background: #15803d; }
-      .btn-ok:disabled { background: #334155; color: #64748b; cursor: not-allowed; }
-      .btn-h7 { background: #1d4ed8; color: #fff; }
-      .btn-total { background: #c2410c; color: #fff; }
+
+      .btn:hover:not(:disabled) {
+        background: var(--surface);
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-text);
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+      }
+
+      .btn-primary:disabled {
+        background: var(--surface);
+        border-color: var(--border);
+        color: var(--muted);
+        opacity: 0.7;
+      }
+
+      .btn-sm {
+        min-height: 30px;
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: 500;
+      }
+
+      .btn-link {
+        background: transparent;
+        border: none;
+        padding: 4px 6px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--muted);
+        min-height: 28px;
+      }
+
+      .btn-link:hover {
+        color: var(--text);
+        text-decoration: underline;
+      }
+
       .summary {
-        padding: 8px 14px; font-size: 12px; color: #cbd5e1; background: #131b26;
-        border-bottom: 1px solid #263244;
+        padding: 8px 14px;
+        font-size: 12px;
+        color: var(--muted);
+        border-bottom: 1px solid var(--border-subtle);
+        font-variant-numeric: tabular-nums;
       }
-      .body {
-        padding: 12px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+
+      .list {
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
       }
-      .empty { font-size: 12.5px; color: #94a3b8; text-align: center; padding: 18px 8px; }
-      .card {
-        background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px;
-        display: flex; flex-direction: column; gap: 7px;
+
+      .empty {
+        padding: 20px 14px;
+        font-size: 12.5px;
+        color: var(--muted);
       }
-      .card.is-comma { border-color: #eab308; }
-      .card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-      .name { font-size: 13px; font-weight: 700; color: #f8fafc; }
-      .unit { font-size: 11px; color: #94a3b8; font-weight: 400; }
-      .badges { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; font-family: ui-monospace, monospace; }
-      .b-err { background: #450a0a; color: #fca5a5; border: 1px solid #dc2626; padding: 2px 6px; border-radius: 4px; }
-      .b-rec { background: #172554; color: #93c5fd; border: 1px solid #2563eb; padding: 2px 6px; border-radius: 4px; }
-      .b-warn { background: #422006; color: #fde047; border: 1px solid #ca8a04; padding: 4px 7px; border-radius: 5px; font-size: 11.5px; }
-      .b-split { background: #052e16; color: #86efac; border: 1px solid #16a34a; padding: 2px 6px; border-radius: 4px; }
-      .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+
+      .empty.ok {
+        color: var(--accent);
+        font-weight: 600;
+      }
+
+      .row {
+        padding: 11px 14px;
+        border-bottom: 1px solid var(--border-subtle);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .row:last-child {
+        border-bottom: none;
+      }
+
+      .row-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .row-name {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text);
+      }
+
+      .row-meta {
+        font-size: 12px;
+        font-weight: 400;
+        color: var(--muted);
+      }
+
+      .trace {
+        font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+        font-size: 11.5px;
+        color: var(--err);
+        background: var(--err-bg);
+        padding: 4px 8px;
+        border-radius: 4px;
+      }
+
+      .trace-info {
+        color: var(--muted);
+        background: var(--surface);
+      }
+
+      .warn {
+        font-size: 12px;
+        color: var(--warn);
+        background: var(--warn-bg);
+        padding: 5px 8px;
+        border-radius: 4px;
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 2px;
+      }
+
       .footer {
-        padding: 8px 14px; font-size: 11px; color: #94a3b8; background: #0f172a;
-        border-top: 1px solid #334155;
+        padding: 8px 14px;
+        font-size: 11.5px;
+        color: var(--muted);
+        background: var(--surface);
+        border-top: 1px solid var(--border-subtle);
       }
     </style>
-    <div id="panel" class="panel">
-      <div class="hdr">
-        <div>
-          <h2>⚡ SPDT Auto-Balancer</h2>
-          <div id="hdrSub" class="hdr-sub">Blok III Produksi (067) &amp; Blok V Konsumsi (146/147)</div>
+
+    <div id="root" class="root">
+      <div id="panel" class="panel" role="dialog" aria-label="SPDT Validator">
+        <div class="header">
+          <div>
+            <h2 class="title">SPDT Validator</h2>
+            <div id="context" class="context">Blok III Produksi dan Blok V Konsumsi</div>
+          </div>
+          <button id="btnClose" type="button" class="btn-close" aria-label="Tutup panel">Tutup</button>
         </div>
-        <button id="btnClose" class="icon-btn" title="Tutup">✕</button>
+
+        <div class="toolbar">
+          <button id="btnScan" type="button" class="btn">Pindai Halaman</button>
+          <button id="btnAutoFix" type="button" class="btn btn-primary" disabled>Perbaiki Semua (0)</button>
+        </div>
+
+        <div id="summary" class="summary">Buka tab Blok III atau Blok V lalu tekan Pindai Halaman.</div>
+        <div id="list" class="list"></div>
+        <div class="footer">Perubahan tidak disimpan otomatis. Periksa hasil lalu tekan Simpan di SPDT NTP.</div>
       </div>
-      <div class="toolbar">
-        <button id="btnScan" class="btn btn-primary">🔍 Scan Halaman</button>
-        <button id="btnAutoFix" class="btn btn-ok" disabled>⚡ Auto-Fix (0)</button>
-      </div>
-      <div id="summary" class="summary">Klik "Scan Halaman" saat berada di tab Blok III atau Blok V.</div>
-      <div id="body" class="body"></div>
-      <div class="footer">Bot tidak menekan Simpan otomatis. Periksa hasil lalu klik Simpan di SPDT NTP.</div>
+
+      <button id="launcher" type="button" class="launcher" hidden>SPDT Validator</button>
     </div>
-    <button id="fab" class="fab" hidden>⚡ SPDT Helper</button>
   `;
 
+  const rootEl = shadow.getElementById('root');
   const panel = shadow.getElementById('panel');
-  const fab = shadow.getElementById('fab');
-  const hdrSub = shadow.getElementById('hdrSub');
+  const launcher = shadow.getElementById('launcher');
+  const contextEl = shadow.getElementById('context');
   const btnClose = shadow.getElementById('btnClose');
   const btnScan = shadow.getElementById('btnScan');
   const btnAutoFix = shadow.getElementById('btnAutoFix');
   const summaryEl = shadow.getElementById('summary');
-  const bodyEl = shadow.getElementById('body');
+  const listEl = shadow.getElementById('list');
 
   let activeMode = null; // 'blok5' | 'blok3' | null
   let scannedItems = [];
+
+  function syncTheme() {
+    rootEl.classList.toggle('dark', detectPageDark());
+  }
 
   function escapeHtml(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
   function renderScan() {
-    // Auto-detect Blok V vs Blok III
+    syncTheme();
     const blok5 = findBlokVRows();
     const blok3 = blok5.length === 0 ? findBlokIIIRows() : [];
 
     if (blok5.length > 0) {
       activeMode = 'blok5';
       scannedItems = blok5;
-      hdrSub.textContent = 'Terdeteksi: Blok V Konsumsi (Kode 146 & 147)';
+      contextEl.textContent = 'Blok V: Konsumsi (Kode 146 dan 147)';
       renderBlokV(blok5);
       return;
     }
@@ -633,56 +868,51 @@
     if (blok3.length > 0) {
       activeMode = 'blok3';
       scannedItems = blok3;
-      hdrSub.textContent = 'Terdeteksi: Blok III Produksi (Kode 067)';
+      contextEl.textContent = 'Blok III: Produksi (Kode 067)';
       renderBlokIII(blok3);
       return;
     }
 
     activeMode = null;
     scannedItems = [];
-    hdrSub.textContent = 'Blok III Produksi (067) & Blok V Konsumsi (146/147)';
-    summaryEl.textContent = 'Tidak ditemukan tabel Blok III maupun Blok V di tampilan saat ini.';
+    contextEl.textContent = 'Blok III Produksi dan Blok V Konsumsi';
+    summaryEl.textContent = 'Tabel Blok III atau Blok V belum ditemukan di tampilan saat ini.';
     btnAutoFix.disabled = true;
-    btnAutoFix.textContent = '⚡ Auto-Fix (0)';
-    bodyEl.innerHTML = '<div class="empty">Buka <strong>tab Blok III</strong> (Produksi) atau <strong>tab Blok V</strong> (Konsumsi), lalu klik <strong>Scan Halaman</strong>.</div>';
+    btnAutoFix.textContent = 'Perbaiki Semua (0)';
+    listEl.innerHTML = '<div class="empty">Buka tab Blok III (Produksi) atau Blok V (Konsumsi), lalu tekan Pindai Halaman.</div>';
   }
 
   function renderBlokIII(items) {
     const errored = items.filter((it) => it.data.e067);
-    summaryEl.textContent = `${items.length} baris bulanan dipindai • ${errored.length} error Kode 067`;
+    summaryEl.textContent = `${items.length} baris bulanan dipindai, ${errored.length} error Kode 067.`;
     btnAutoFix.disabled = errored.length === 0;
-    btnAutoFix.textContent = `⚡ Auto-Fix K7 (${errored.length})`;
+    btnAutoFix.textContent = `Perbaiki K7 Semua (${errored.length})`;
 
     if (errored.length === 0) {
-      bodyEl.innerHTML = '<div class="empty" style="color:#86efac;">✓ Semua baris Blok III yang terlihat sudah <strong>VALID (0 error 067)</strong>!</div>';
+      listEl.innerHTML = '<div class="empty ok">Semua baris Blok III yang terlihat sudah valid (0 error Kode 067).</div>';
       return;
     }
 
-    const cards = errored.map((item) => {
+    listEl.innerHTML = errored.map((item) => {
       const d = item.data;
       const fixK8Btn = d.k8ForK7 >= 0
-        ? `<button class="btn btn-total" data-act="b3-k8" data-idx="${item.index}">Samakan K8 Dijual → ${formatQty(d.k8ForK7)}</button>`
+        ? `<button type="button" class="btn btn-sm" data-act="b3-k8" data-idx="${item.index}">Ubah K8 jadi ${formatQty(d.k8ForK7)}</button>`
         : '';
 
       return `
-        <div class="card">
-          <div class="card-top">
-            <div class="name">${escapeHtml(item.commodity)} <span class="unit">&bull; ${escapeHtml(item.periode)}</span></div>
-            <button class="icon-btn" data-act="goto" data-idx="${item.index}">Lihat</button>
+        <div class="row">
+          <div class="row-head">
+            <div class="row-name">${escapeHtml(item.commodity)} <span class="row-meta">(${escapeHtml(item.periode)})</span></div>
+            <button type="button" class="btn-link" data-act="goto" data-idx="${item.index}">Lihat</button>
           </div>
-          <div class="badges">
-            <span class="b-err">ERROR 067 (Selisih: ${formatQty(d.diff067, { signed: true })})</span>
-            <span class="b-rec">K7: ${formatQty(d.k7)} vs K8+K10+K11: ${formatQty(d.sumUse)}</span>
-          </div>
+          <div class="trace">Kode 067 | K7: ${formatQty(d.k7)}, K8+K10+K11: ${formatQty(d.sumUse)}, selisih: ${formatQty(d.diff067, { signed: true })}</div>
           <div class="actions">
-            <button class="btn btn-h7" data-act="b3-k7" data-idx="${item.index}">Samakan K7 Panen → ${formatQty(d.sumUse)}</button>
+            <button type="button" class="btn btn-sm btn-primary" data-act="b3-k7" data-idx="${item.index}">Ubah K7 jadi ${formatQty(d.sumUse)}</button>
             ${fixK8Btn}
           </div>
         </div>
       `;
-    });
-
-    bodyEl.innerHTML = cards.join('');
+    }).join('');
   }
 
   function renderBlokV(items) {
@@ -690,85 +920,94 @@
     const autoFixable = errored.filter((it) => it.analysis.diagnosis === 'ROUNDING' && it.analysis.optA.applicable);
     const splittable = items.filter((it) => it.analysis.canSplit7);
 
-    summaryEl.textContent = `${items.length} komoditas dipindai • ${errored.length} error (146/147) • ${autoFixable.length} siap auto-fix`;
+    summaryEl.textContent = `${items.length} komoditas dipindai, ${errored.length} error, ${autoFixable.length} pembulatan siap diperbaiki.`;
     btnAutoFix.disabled = autoFixable.length === 0;
-    btnAutoFix.textContent = `⚡ Auto-Fix Pembulatan (${autoFixable.length})`;
+    btnAutoFix.textContent = `Perbaiki Pembulatan (${autoFixable.length})`;
 
     if (errored.length === 0 && splittable.length === 0) {
-      bodyEl.innerHTML = '<div class="empty" style="color:#86efac;">✓ Semua baris Blok V yang terlihat sudah <strong>VALID (0 error 146 &amp; 147)</strong>!</div>';
+      listEl.innerHTML = '<div class="empty ok">Semua baris Blok V yang terlihat sudah valid (0 error Kode 146 dan 147).</div>';
       return;
     }
 
-    const cards = [];
+    const rowsHtml = [];
     for (const item of errored) {
       const a = item.analysis;
-      const errCode = a.e146 && a.e147 ? '146 & 147' : (a.e146 ? '146' : '147');
+      const errCode = a.e146 && a.e147 ? 'Kode 146 dan 147' : (a.e146 ? 'Kode 146' : 'Kode 147');
       const diffs = [];
       if (a.e146) diffs.push(`146: ${formatQty(a.diff146, { signed: true })}`);
       if (a.e147) diffs.push(`147: ${formatVal(a.diff147, { signed: true })}`);
 
       const optALabel = [];
-      if (a.e146) optALabel.push(`K17→${formatQty(a.optA.qty7)}`);
-      if (a.e147) optALabel.push(`K18→${formatVal(a.optA.val7)}`);
+      if (a.e146) optALabel.push(`K17: ${formatQty(a.optA.qty7)}`);
+      if (a.e147) optALabel.push(`K18: ${formatVal(a.optA.val7)}`);
 
       const optBLabel = [];
-      if (a.e146) optBLabel.push(`K19→${formatQty(a.optB.totalQty)}`);
-      if (a.e147) optBLabel.push(`K20→${formatVal(a.optB.totalVal)}`);
+      if (a.e146) optBLabel.push(`K19: ${formatQty(a.optB.totalQty)}`);
+      if (a.e147) optBLabel.push(`K20: ${formatVal(a.optB.totalVal)}`);
 
       const warnHtml = [...a.commaWarnings, ...a.priceWarnings]
-        .map((w) => `<div class="b-warn">⚠ ${escapeHtml(w)}</div>`)
+        .map((w) => `<div class="warn">${escapeHtml(w)}</div>`)
         .join('');
 
-      cards.push(`
-        <div class="card ${a.diagnosis === 'COMMA_SUSPECT' ? 'is-comma' : ''}">
-          <div class="card-top">
-            <div class="name">${escapeHtml(item.commodity)} <span class="unit">${escapeHtml(item.unit)}</span></div>
-            <button class="icon-btn" data-act="goto" data-idx="${item.index}">Lihat</button>
+      const optAClass = a.recommended === 'A' ? 'btn btn-sm btn-primary' : 'btn btn-sm';
+      const optBClass = a.recommended === 'B' ? 'btn btn-sm btn-primary' : 'btn btn-sm';
+
+      rowsHtml.push(`
+        <div class="row">
+          <div class="row-head">
+            <div class="row-name">${escapeHtml(item.commodity)} ${item.unit ? `<span class="row-meta">(${escapeHtml(item.unit)})</span>` : ''}</div>
+            <button type="button" class="btn-link" data-act="goto" data-idx="${item.index}">Lihat</button>
           </div>
-          <div class="badges">
-            <span class="b-err">ERROR ${errCode} (${diffs.join(' | ')})</span>
-            ${a.diagnosis === 'ROUNDING' ? '<span class="b-rec">Pembulatan → Opsi A</span>' : ''}
-            ${a.diagnosis === 'PRICE_DIFF' ? '<span class="b-rec">Beda Harga → Opsi B</span>' : ''}
-          </div>
+          <div class="trace">${errCode} | selisih ${diffs.join(', ')}</div>
           ${warnHtml}
           <div class="actions">
-            ${a.optA.applicable ? `<button class="btn btn-h7" data-act="optA" data-idx="${item.index}">Opsi A H-7 (${optALabel.join(', ')})</button>` : ''}
-            <button class="btn btn-total" data-act="optB" data-idx="${item.index}">Opsi B Total (${optBLabel.join(', ')})</button>
+            ${a.optA.applicable ? `<button type="button" class="${optAClass}" data-act="optA" data-idx="${item.index}">Ubah H-7 (${optALabel.join(', ')})</button>` : ''}
+            <button type="button" class="${optBClass}" data-act="optB" data-idx="${item.index}">Ubah Total (${optBLabel.join(', ')})</button>
           </div>
         </div>
       `);
     }
 
     for (const item of splittable) {
-      cards.push(`
-        <div class="card">
-          <div class="card-top">
-            <div class="name">${escapeHtml(item.commodity)} <span class="unit">${escapeHtml(item.unit)}</span></div>
-            <button class="icon-btn" data-act="goto" data-idx="${item.index}">Lihat</button>
+      rowsHtml.push(`
+        <div class="row">
+          <div class="row-head">
+            <div class="row-name">${escapeHtml(item.commodity)} ${item.unit ? `<span class="row-meta">(${escapeHtml(item.unit)})</span>` : ''}</div>
+            <button type="button" class="btn-link" data-act="goto" data-idx="${item.index}">Lihat</button>
           </div>
-          <div class="badges"><span class="b-split">Harian kosong, Total terisi → Siap Bagi Rata 7 Hari</span></div>
+          <div class="trace trace-info">Harian kosong, Total terisi. Siap dibagi rata ke 7 hari.</div>
           <div class="actions">
-            <button class="btn btn-ok" data-act="split7" data-idx="${item.index}">Bagi Rata ke H-1..H-7</button>
+            <button type="button" class="btn btn-sm btn-primary" data-act="split7" data-idx="${item.index}">Bagi Rata H-1 sampai H-7</button>
           </div>
         </div>
       `);
     }
 
-    bodyEl.innerHTML = cards.join('');
+    listEl.innerHTML = rowsHtml.join('');
   }
 
-  btnClose.addEventListener('click', () => {
+  function closePanel() {
     panel.hidden = true;
-    fab.hidden = false;
-  });
+    launcher.hidden = false;
+    launcher.focus();
+  }
 
-  fab.addEventListener('click', () => {
+  function openPanel() {
     panel.hidden = false;
-    fab.hidden = true;
+    launcher.hidden = true;
     renderScan();
-  });
+  }
 
+  btnClose.addEventListener('click', closePanel);
+  launcher.addEventListener('click', openPanel);
   btnScan.addEventListener('click', renderScan);
+
+  panel.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closePanel();
+    }
+  });
 
   btnAutoFix.addEventListener('click', async () => {
     if (activeMode === 'blok5') {
@@ -783,7 +1022,7 @@
         if (await applyBlokVOptA(item)) fixed += 1;
       }
       renderScan();
-      summaryEl.textContent = `✓ Selesai! ${fixed}/${targets.length} baris pembulatan diperbaiki (Opsi A). Cek lalu klik Simpan.`;
+      summaryEl.textContent = `Selesai: ${fixed} dari ${targets.length} baris pembulatan diperbaiki (H-7). Periksa lalu tekan Simpan.`;
     } else if (activeMode === 'blok3') {
       const targets = scannedItems.filter((it) => it.data.e067);
       if (!targets.length) return;
@@ -794,11 +1033,11 @@
         if (await applyBlok3FixK7(item)) fixed += 1;
       }
       renderScan();
-      summaryEl.textContent = `✓ Selesai! ${fixed}/${targets.length} baris Blok III diperbaiki (K7 = K8+K10+K11). Cek lalu klik Simpan.`;
+      summaryEl.textContent = `Selesai: ${fixed} dari ${targets.length} baris Blok III diperbaiki (K7). Periksa lalu tekan Simpan.`;
     }
   });
 
-  bodyEl.addEventListener('click', async (e) => {
+  listEl.addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-act]');
     if (!btn) return;
     const item = scannedItems.find((it) => it.index === Number(btn.dataset.idx));
@@ -831,10 +1070,8 @@
   });
 
   window.__spdtHelperToggle = () => {
-    const isHidden = panel.hidden;
-    panel.hidden = !isHidden;
-    fab.hidden = isHidden;
-    if (!panel.hidden) renderScan();
+    if (panel.hidden) openPanel();
+    else closePanel();
   };
 
   renderScan();
