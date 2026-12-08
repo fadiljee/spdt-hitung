@@ -1,24 +1,24 @@
 (() => {
   const HOST_ID = 'spdt-ntp-helper-host';
 
-  // If already injected, toggle visibility and re-scan
   if (window.__spdtHelperToggle) {
     window.__spdtHelperToggle();
     return;
   }
 
-  // --- Core Config & Math (synced with js/core/) ---
+  // --- Core Config & Integer-Scaled Math (centi-units for both Qty and Val) ---
   const CONFIG = {
-    QTY_SCALE: 100,
-    VAL_ROUND_STEP: 100,
+    SCALE: 100,
+    VAL_ROUND_STEP_CENTI: 10000, // Rp 100 in centi-rupiah
     ROUNDING_DIFF_RATIO: 0.05,
     COMMA_RATIO_TOLERANCE: 0.15,
-    PRICE_RATIO_MAX: 1.25,
   };
 
   const DAY_LABELS = ['H-1', 'H-2', 'H-3', 'H-4', 'H-5', 'H-6', 'H-7'];
   const QTY_COLS = [5, 7, 9, 11, 13, 15, 17];
   const MONTH_RE = /^(Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember)\s+\d{4}$/i;
+  const INPUT_SELECTOR = 'input.p-inputnumber-input:not(:disabled), input[role="spinbutton"]:not(:disabled)';
+  const INVALID_SELECTOR = 'input.p-invalid:not(:disabled), input[aria-invalid="true"]:not(:disabled), .p-invalid input:not(:disabled)';
 
   function sum(arr) {
     return arr.reduce((a, b) => a + b, 0);
@@ -41,7 +41,8 @@
     return neg ? `-${grouped}` : grouped;
   }
 
-  function formatQty(centi, { signed = false, thousandSep = true } = {}) {
+  // Formats centi-scaled number (used for Qty and also Val when decimals exist)
+  function formatScaled(centi, { signed = false, thousandSep = true } = {}) {
     const neg = centi < 0;
     const abs = Math.abs(Math.round(centi));
     const intPart = Math.floor(abs / 100);
@@ -54,39 +55,33 @@
     return body;
   }
 
-  function formatVal(rp, { signed = false, thousandSep = true } = {}) {
-    const neg = rp < 0;
-    const abs = Math.abs(Math.round(rp));
-    const body = thousandSep ? formatIntDots(abs) : String(abs);
-    if (neg) return `-${body}`;
-    if (signed && rp > 0) return `+${body}`;
-    return body;
-  }
-
   function parseDecimalToCenti(str) {
     const cleaned = String(str).trim().replace(/[^\d.,-]/g, '');
     if (!cleaned) return 0;
-    let normalized = cleaned;
-    if (cleaned.includes(',') && cleaned.includes('.')) {
-      normalized = cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')
-        ? cleaned.replace(/\./g, '').replace(',', '.')
-        : cleaned.replace(/,/g, '');
-    } else if (cleaned.includes(',')) {
-      normalized = cleaned.replace(',', '.');
-    } else if (cleaned.includes('.')) {
-      const parts = cleaned.split('.');
+    const neg = cleaned.startsWith('-');
+    const unsigned = neg ? cleaned.slice(1) : cleaned;
+    let normalized = unsigned;
+    if (unsigned.includes(',') && unsigned.includes('.')) {
+      normalized = unsigned.lastIndexOf(',') > unsigned.lastIndexOf('.')
+        ? unsigned.replace(/\./g, '').replace(',', '.')
+        : unsigned.replace(/,/g, '');
+    } else if (unsigned.includes(',')) {
+      normalized = unsigned.replace(',', '.');
+    } else if (unsigned.includes('.')) {
+      const parts = unsigned.split('.');
       if (parts.length > 2) {
-        normalized = cleaned.replace(/\./g, '');
+        normalized = unsigned.replace(/\./g, '');
       }
     }
     const [intDigits, fracDigits = ''] = normalized.split('.');
     const intVal = Number(intDigits || '0');
     const padded = (fracDigits + '00').slice(0, 2);
     const roundUp = fracDigits.length > 2 && fracDigits[2] >= '5' ? 1 : 0;
-    return intVal * 100 + Number(padded) + roundUp;
+    const res = intVal * 100 + Number(padded) + roundUp;
+    return neg ? -res : res;
   }
 
-  function parseRupiah(str) {
+  function parseRupiahToCenti(str) {
     const cleaned = String(str).trim().replace(/[^\d.,-]/g, '');
     if (!cleaned) return 0;
     let normalized = cleaned;
@@ -107,24 +102,23 @@
         ? cleaned.replace(/\./g, '').replace(',', '.')
         : cleaned.replace(/,/g, '');
     }
-    return roundHalfUp(Number(normalized) || 0);
+    return parseDecimalToCenti(normalized);
   }
 
-  function readInputNumber(el, type) {
+  function readInputCenti(el, type) {
     const rawVal = (el.value || '').trim();
-    if (rawVal === '') return { empty: true, value: 0 };
+    const isInvalid = el.classList.contains('p-invalid') || el.getAttribute('aria-invalid') === 'true';
+    if (rawVal === '') return { empty: true, value: 0, isInvalid };
 
     const ariaNow = el.getAttribute('aria-valuenow');
-    if (ariaNow !== null && ariaNow.trim() !== '' && !Number.isNaN(Number(ariaNow))) {
-      if (type === 'qty') {
-        return { empty: false, value: parseDecimalToCenti(ariaNow) };
-      }
-      return { empty: false, value: roundHalfUp(Number(ariaNow)) };
+    if (ariaNow !== null && ariaNow.trim() !== '' && ariaNow !== 'null' && !Number.isNaN(Number(ariaNow))) {
+      return { empty: false, value: parseDecimalToCenti(ariaNow), isInvalid };
     }
 
     return {
       empty: false,
-      value: type === 'qty' ? parseDecimalToCenti(rawVal) : parseRupiah(rawVal),
+      value: type === 'qty' ? parseDecimalToCenti(rawVal) : parseRupiahToCenti(rawVal),
+      isInvalid,
     };
   }
 
@@ -145,31 +139,31 @@
     return [base, base, base, base, base, base, last];
   }
 
-  function split7Val(totalRp) {
-    const total = Math.max(0, Math.round(totalRp));
-    if (total === 0) return [0, 0, 0, 0, 0, 0, 0];
-    if (total < 7) {
+  function split7ValCenti(totalCenti) {
+    const totalRp = Math.max(0, Math.round(totalCenti / 100));
+    if (totalRp === 0) return [0, 0, 0, 0, 0, 0, 0];
+    if (totalRp < 7) {
       const days = [0, 0, 0, 0, 0, 0, 0];
-      for (let i = 0; i < total; i += 1) days[i] = 1;
+      for (let i = 0; i < totalRp; i += 1) days[i] = 100;
       return days;
     }
-    if (total < 700) {
-      let base = roundHalfUp(total / 7);
-      let last = total - 6 * base;
+    if (totalRp < 700) {
+      let base = roundHalfUp(totalRp / 7);
+      let last = totalRp - 6 * base;
       while (last <= 0 && base > 1) {
         base -= 1;
-        last = total - 6 * base;
+        last = totalRp - 6 * base;
       }
-      return [base, base, base, base, base, base, last];
+      return [base, base, base, base, base, base, last].map((v) => v * 100);
     }
-    const step = CONFIG.VAL_ROUND_STEP;
-    let base = roundHalfUp(total / 7 / step) * step;
-    let last = total - 6 * base;
+    const step = 100;
+    let base = roundHalfUp(totalRp / 7 / step) * step;
+    let last = totalRp - 6 * base;
     while (last <= 0 && base >= step) {
       base -= step;
-      last = total - 6 * base;
+      last = totalRp - 6 * base;
     }
-    return [base, base, base, base, base, base, last];
+    return [base, base, base, base, base, base, last].map((v) => v * 100);
   }
 
   function isUniformSixDays(arr) {
@@ -185,8 +179,8 @@
     return Math.abs(ratio - target) / target <= tol;
   }
 
-  // --- Blok V Analysis (Kode 146 & 147) ---
-  function analyzeBlokVRow(row) {
+  // --- Blok V Analysis (Kode 146 & 147, exact centi-units for both Qty & Val) ---
+  function analyzeBlokVRow(row, invalidCols) {
     const sumQty = sum(row.qty);
     const sumVal = sum(row.val);
     const missingTotalQty = row.totalQty === null;
@@ -197,6 +191,7 @@
     const e147 = !missingTotalVal && diff147 !== 0;
 
     const canSplit7 = (sumQty === 0 && sumVal === 0) && ((row.totalQty || 0) > 0 || (row.totalVal || 0) > 0);
+    const hasDecimalVal = row.val.some((v) => v % 100 !== 0) || ((row.totalVal || 0) % 100 !== 0);
 
     const qty7 = missingTotalQty ? null : row.totalQty - sum(row.qty.slice(0, 6));
     const val7 = missingTotalVal ? null : row.totalVal - sum(row.val.slice(0, 6));
@@ -209,7 +204,7 @@
     for (let i = 0; i < 7; i += 1) {
       if (row.qty[i] > 0) posQty.push({ i, q: row.qty[i] });
       if (row.qty[i] > 0 && row.val[i] > 0) {
-        prices.push({ i, p: row.val[i] / (row.qty[i] / 100) });
+        prices.push({ i, p: (row.val[i] / 100) / (row.qty[i] / 100) });
       }
     }
 
@@ -219,11 +214,15 @@
         if (med <= 0) continue;
         const r = item.q / med;
         if (isNearFactor(r, 10, CONFIG.COMMA_RATIO_TOLERANCE)) {
-          commaWarnings.push(`Periksa ${DAY_LABELS[item.i]} (K${QTY_COLS[item.i]}): ${formatQty(item.q)} kemungkinan ${formatQty(Math.round(item.q / 10))}`);
+          commaWarnings.push(`Periksa ${DAY_LABELS[item.i]} (K${QTY_COLS[item.i]}): ${formatScaled(item.q)} kemungkinan ${formatScaled(Math.round(item.q / 10))}`);
         } else if (isNearFactor(r, 0.1, CONFIG.COMMA_RATIO_TOLERANCE)) {
-          commaWarnings.push(`Periksa ${DAY_LABELS[item.i]} (K${QTY_COLS[item.i]}): ${formatQty(item.q)} kemungkinan ${formatQty(Math.round(item.q * 10))}`);
+          commaWarnings.push(`Periksa ${DAY_LABELS[item.i]} (K${QTY_COLS[item.i]}): ${formatScaled(item.q)} kemungkinan ${formatScaled(Math.round(item.q * 10))}`);
         }
       }
+    }
+
+    if (hasDecimalVal) {
+      priceWarnings.push('Kolom Nilai (Rp) mengandung angka desimal. Periksa kemungkinan salah ketik koma.');
     }
 
     let priceRatio = 1;
@@ -233,7 +232,7 @@
       const maxP = Math.max(...vals);
       priceRatio = minP > 0 ? maxP / minP : 1;
       if (priceRatio > 1.05) {
-        priceWarnings.push(`Beda harga satuan antarhari: Rp ${formatVal(Math.round(minP))} dan Rp ${formatVal(Math.round(maxP))}`);
+        priceWarnings.push(`Beda harga satuan antarhari: Rp ${formatIntDots(Math.round(minP))} dan Rp ${formatIntDots(Math.round(maxP))}`);
       }
     }
 
@@ -241,7 +240,7 @@
     let recommended = null;
 
     if (!e146 && !e147) {
-      diagnosis = 'VALID';
+      diagnosis = invalidCols.length > 0 ? 'SPDT_FLAGGED' : 'VALID';
     } else if (commaWarnings.length > 0) {
       diagnosis = 'COMMA_SUSPECT';
     } else {
@@ -250,7 +249,7 @@
       const qtyUni = !e146 || isUniformSixDays(row.qty.slice(0, 6));
       const valUni = !e147 || isUniformSixDays(row.val.slice(0, 6));
 
-      if (qty5 && val5 && qtyUni && valUni && optAValid) {
+      if (qty5 && val5 && qtyUni && valUni && optAValid && !hasDecimalVal) {
         diagnosis = 'ROUNDING';
         recommended = 'A';
       } else if (e147 && !e146 && priceRatio > 1.05) {
@@ -269,6 +268,7 @@
       sumQty,
       sumVal,
       canSplit7,
+      invalidCols,
       diagnosis,
       recommended,
       optA: { applicable: optAValid, qty7, val7 },
@@ -278,32 +278,46 @@
     };
   }
 
-  // --- PrimeVue DOM Scanners ---
-  const INPUT_SELECTOR = 'input.p-inputnumber-input:not(:disabled), input[role="spinbutton"]:not(:disabled)';
+  // --- DOM Scanners ---
+  function isVisible(el) {
+    return Boolean(el && (el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0));
+  }
+
+  function getRowLabels(container, fallback) {
+    const labels = Array.from(
+      container.querySelectorAll('.p-select-label, .p-dropdown-label, [role="combobox"]'),
+    )
+      .map((el) => (el.textContent || '').trim())
+      .filter(Boolean);
+    return {
+      commodity: labels[0] || fallback,
+      unit: labels[1] || '',
+    };
+  }
 
   function findBlokVRows() {
     const rows = [];
-    const seenContainers = new Set();
+    const seen = new Set();
 
     document.querySelectorAll('tr').forEach((tr) => {
+      if (!isVisible(tr)) return;
       const inputs = Array.from(tr.querySelectorAll(INPUT_SELECTOR));
       if (inputs.length >= 16) {
-        seenContainers.add(tr);
+        seen.add(tr);
         rows.push({ container: tr, inputs: inputs.slice(0, 16) });
       }
     });
 
     if (rows.length === 0) {
-      const allInputs = Array.from(document.querySelectorAll(INPUT_SELECTOR));
+      const allInputs = Array.from(document.querySelectorAll(INPUT_SELECTOR)).filter(isVisible);
       for (const inp of allInputs) {
         let parent = inp.parentElement;
         while (parent && parent !== document.body) {
           const count = parent.querySelectorAll(INPUT_SELECTOR).length;
           if (count >= 16 && count <= 20) {
-            if (!seenContainers.has(parent)) {
-              seenContainers.add(parent);
-              const inputs = Array.from(parent.querySelectorAll(INPUT_SELECTOR)).slice(0, 16);
-              rows.push({ container: parent, inputs });
+            if (!seen.has(parent)) {
+              seen.add(parent);
+              rows.push({ container: parent, inputs: Array.from(parent.querySelectorAll(INPUT_SELECTOR)).slice(0, 16) });
             }
             break;
           }
@@ -314,23 +328,23 @@
     }
 
     return rows.map((r, idx) => {
-      const labels = Array.from(
-        r.container.querySelectorAll('.p-select-label, .p-dropdown-label, [role="combobox"]'),
-      )
-        .map((el) => (el.textContent || '').trim())
-        .filter(Boolean);
-
-      const commodity = labels[0] || `Baris ${idx + 1}`;
-      const unit = labels[1] || '';
-
+      const { commodity, unit } = getRowLabels(r.container, `Baris ${idx + 1}`);
       const qty = [];
       const val = [];
+      const invalidCols = [];
+
       for (let d = 0; d < 7; d += 1) {
-        qty.push(readInputNumber(r.inputs[d * 2], 'qty').value);
-        val.push(readInputNumber(r.inputs[d * 2 + 1], 'val').value);
+        const q = readInputCenti(r.inputs[d * 2], 'qty');
+        const v = readInputCenti(r.inputs[d * 2 + 1], 'val');
+        qty.push(q.value);
+        val.push(v.value);
+        if (q.isInvalid) invalidCols.push(`K${5 + d * 2}`);
+        if (v.isInvalid) invalidCols.push(`K${6 + d * 2}`);
       }
-      const tQty = readInputNumber(r.inputs[14], 'qty');
-      const tVal = readInputNumber(r.inputs[15], 'val');
+      const tQty = readInputCenti(r.inputs[14], 'qty');
+      const tVal = readInputCenti(r.inputs[15], 'val');
+      if (tQty.isInvalid) invalidCols.push('K19');
+      if (tVal.isInvalid) invalidCols.push('K20');
 
       const rowData = {
         qty,
@@ -347,7 +361,7 @@
         commodity,
         unit,
         rowData,
-        analysis: analyzeBlokVRow(rowData),
+        analysis: analyzeBlokVRow(rowData, invalidCols),
       };
     });
   }
@@ -356,7 +370,7 @@
     const rows = [];
     let currentCommodity = 'Komoditas';
 
-    const allTrs = Array.from(document.querySelectorAll('tr'));
+    const allTrs = Array.from(document.querySelectorAll('tr')).filter(isVisible);
     for (let t = 0; t < allTrs.length; t += 1) {
       const tr = allTrs[t];
 
@@ -388,15 +402,20 @@
       const k10Input = afterInputs[3];
       const k11Input = afterInputs[4];
 
-      const k7 = readInputNumber(k7Input, 'qty').value;
-      const k8 = readInputNumber(k8Input, 'qty').value;
-      const k10 = readInputNumber(k10Input, 'qty').value;
-      const k11 = readInputNumber(k11Input, 'qty').value;
+      const k7 = readInputCenti(k7Input, 'qty');
+      const k8 = readInputCenti(k8Input, 'qty');
+      const k10 = readInputCenti(k10Input, 'qty');
+      const k11 = readInputCenti(k11Input, 'qty');
 
-      const sumUse = k8 + k10 + k11;
-      const diff067 = k7 - sumUse;
+      const sumUse = k8.value + k10.value + k11.value;
+      const diff067 = k7.value - sumUse;
       const e067 = diff067 !== 0;
-      const k8ForK7 = k7 - k10 - k11;
+      const k8ForK7 = k7.value - k10.value - k11.value;
+      const invalidCols = [];
+      if (k7.isInvalid) invalidCols.push('K7');
+      if (k8.isInvalid) invalidCols.push('K8');
+      if (k10.isInvalid) invalidCols.push('K10');
+      if (k11.isInvalid) invalidCols.push('K11');
 
       rows.push({
         kind: 'blok3',
@@ -405,11 +424,112 @@
         commodity: currentCommodity,
         periode: periodeText,
         inputs: { k7: k7Input, k8: k8Input, k10: k10Input, k11: k11Input },
-        data: { k7, k8, k10, k11, sumUse, diff067, e067, k8ForK7 },
+        data: { k7: k7.value, k8: k8.value, k10: k10.value, k11: k11.value, sumUse, diff067, e067, k8ForK7, invalidCols },
       });
     }
 
     return rows;
+  }
+
+  /**
+   * Scan Blok VI Konsumsi Non-Makanan (Sebulan K5/K6, Setahun K7, Kode Tempat Belanja K8).
+   */
+  function findBlokVIRows() {
+    const pageText = (document.body.textContent || '').toUpperCase();
+    if (!pageText.includes('BLOK VI.')) return [];
+
+    const rows = [];
+    document.querySelectorAll('tr').forEach((tr) => {
+      if (!isVisible(tr)) return;
+      const inputs = Array.from(tr.querySelectorAll(INPUT_SELECTOR));
+      if (inputs.length < 3 || inputs.length > 5) return;
+      // Must have commodity dropdown to distinguish from subtotal rows
+      const { commodity, unit } = getRowLabels(tr, '');
+      if (!commodity) return;
+
+      const k5 = readInputCenti(inputs[0], 'qty');
+      const k6 = readInputCenti(inputs[1], 'val');
+      const k7 = readInputCenti(inputs[2], 'val');
+      const k8 = inputs[3] ? readInputCenti(inputs[3], 'qty') : { empty: true, value: 0, isInvalid: false };
+
+      const issues = [];
+      const invalidInputs = [];
+      if (k5.isInvalid) { invalidInputs.push({ col: 'K5', el: inputs[0], empty: k5.empty }); }
+      if (k6.isInvalid) { invalidInputs.push({ col: 'K6', el: inputs[1], empty: k6.empty }); }
+      if (k7.isInvalid) { invalidInputs.push({ col: 'K7', el: inputs[2], empty: k7.empty }); }
+      if (k8.isInvalid && inputs[3]) { invalidInputs.push({ col: 'K8', el: inputs[3], empty: k8.empty }); }
+
+      const k7LessThanK6 = k6.value > 0 && k7.value < k6.value;
+      const qtyValMismatch = (k5.value > 0 && k6.value === 0) || (k6.value > 0 && k5.value === 0);
+
+      if (k7LessThanK6) {
+        issues.push(`Nilai Setahun (K7: ${formatScaled(k7.value)}) lebih kecil dari Sebulan (K6: ${formatScaled(k6.value)}).`);
+      }
+      if (qtyValMismatch) {
+        issues.push('Jumlah Sebulan (K5) dan Nilai Sebulan (K6) tidak konsisten.');
+      }
+      if (invalidInputs.length > 0 && issues.length === 0) {
+        const cols = invalidInputs.map((x) => (x.empty ? `${x.col} kosong` : x.col)).join(', ');
+        issues.push(`Ditandai invalid oleh SPDT pada ${cols}.`);
+      }
+
+      rows.push({
+        kind: 'blok6',
+        index: rows.length,
+        container: tr,
+        commodity,
+        unit,
+        inputs: { k5: inputs[0], k6: inputs[1], k7: inputs[2], k8: inputs[3] || null },
+        data: {
+          k5: k5.value,
+          k6: k6.value,
+          k7: k7.value,
+          k8: k8.value,
+          k7LessThanK6,
+          qtyValMismatch,
+          invalidInputs,
+          issues,
+          hasError: k7LessThanK6 || qtyValMismatch || invalidInputs.length > 0,
+        },
+      });
+    });
+
+    return rows;
+  }
+
+  /**
+   * Generic fallback scanner for Blok IV or any other tab:
+   * locates every input flagged with .p-invalid or aria-invalid="true".
+   */
+  function findGenericInvalidInputs() {
+    const seen = new Set();
+    const items = [];
+    document.querySelectorAll(INVALID_SELECTOR).forEach((el) => {
+      if (!isVisible(el) || seen.has(el)) return;
+      seen.add(el);
+      const tr = el.closest('tr');
+      let label = 'Input invalid';
+      if (tr) {
+        const combo = tr.querySelector('.p-select-label, .p-dropdown-label, [role="combobox"]');
+        if (combo && (combo.textContent || '').trim()) {
+          label = combo.textContent.trim();
+        } else {
+          const firstCell = tr.querySelector('td');
+          const txt = firstCell ? (firstCell.textContent || '').trim().slice(0, 60) : '';
+          if (txt) label = txt;
+        }
+      }
+      const val = (el.value || '').trim();
+      items.push({
+        kind: 'generic',
+        index: items.length,
+        container: tr || el,
+        input: el,
+        label,
+        valueText: val === '' ? '(kosong)' : val,
+      });
+    });
+    return items;
   }
 
   // --- PrimeVue Writer ---
@@ -422,10 +542,8 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  async function setPrimeVueInput(el, numericValue, type) {
-    const formatted = type === 'qty'
-      ? formatQty(numericValue, { thousandSep: false })
-      : formatVal(numericValue, { thousandSep: false });
+  async function setPrimeVueInput(el, centiValue, type) {
+    const formatted = formatScaled(centiValue, { thousandSep: false });
 
     el.focus();
     nativeValueSetter.call(el, formatted);
@@ -443,8 +561,8 @@
     setTimeout(() => { el.style.outline = prevOutline; }, 1400);
 
     await sleep(60);
-    const verify = readInputNumber(el, type);
-    return verify.value === numericValue;
+    const verify = readInputCenti(el, type);
+    return verify.value === centiValue;
   }
 
   async function applyBlokVOptA(item) {
@@ -467,7 +585,7 @@
   async function applyBlokVSplit7(item) {
     const { rowData, inputs } = item;
     const qDays = split7Qty(rowData.totalQty || 0);
-    const vDays = split7Val(rowData.totalVal || 0);
+    const vDays = split7ValCenti(rowData.totalVal || 0);
     for (let d = 0; d < 7; d += 1) {
       if ((rowData.totalQty || 0) > 0) await setPrimeVueInput(inputs[d * 2], qDays[d], 'qty');
       if ((rowData.totalVal || 0) > 0) await setPrimeVueInput(inputs[d * 2 + 1], vDays[d], 'val');
@@ -483,14 +601,20 @@
     return setPrimeVueInput(item.inputs.k8, item.data.k8ForK7, 'qty');
   }
 
-  function highlightRow(container) {
-    container.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    const prevOutline = container.style.outline;
-    container.style.outline = '2px solid #10b981';
-    setTimeout(() => { container.style.outline = prevOutline; }, 1600);
+  async function applyBlok6FixK7(item, multiplier) {
+    return setPrimeVueInput(item.inputs.k7, item.data.k6 * multiplier, 'val');
   }
 
-  // Detect whether SPDT NTP page is currently in dark mode
+  function highlightElement(el, focusInput = null) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const prevOutline = el.style.outline;
+    el.style.outline = '2px solid #10b981';
+    setTimeout(() => { el.style.outline = prevOutline; }, 1600);
+    if (focusInput) {
+      setTimeout(() => focusInput.focus(), 200);
+    }
+  }
+
   function detectPageDark() {
     const root = document.documentElement;
     if (root.classList.contains('dark') || root.classList.contains('p-dark') || root.classList.contains('app-dark')) {
@@ -500,13 +624,12 @@
     const match = bg && bg.match(/\d+/g);
     if (match && match.length >= 3) {
       const [r, g, b] = match.map(Number);
-      const lum = (0.299 * r + 0.587 * g + 0.114 * b);
-      return lum < 128;
+      return (0.299 * r + 0.587 * g + 0.114 * b) < 128;
     }
     return window.matchMedia('(prefers-color-scheme: dark)').matches;
   }
 
-  // --- Shadow DOM Panel UI (matches SPDT NTP neutral zinc + emerald palette) ---
+  // --- Shadow DOM Panel UI ---
   const host = document.createElement('div');
   host.id = HOST_ID;
   host.style.position = 'fixed';
@@ -561,20 +684,9 @@
       }
 
       * { box-sizing: border-box; }
-
-      button {
-        font-family: inherit;
-        cursor: pointer;
-      }
-
-      button:disabled {
-        cursor: not-allowed;
-      }
-
-      button:focus-visible {
-        outline: 2px solid var(--focus);
-        outline-offset: 2px;
-      }
+      button { font-family: inherit; cursor: pointer; }
+      button:disabled { cursor: not-allowed; }
+      button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
       .launcher {
         background: var(--bg);
@@ -587,18 +699,11 @@
         box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
       }
 
-      .launcher:hover {
-        background: var(--surface);
-        border-color: var(--accent);
-      }
-
-      .launcher[hidden],
-      .panel[hidden] {
-        display: none;
-      }
+      .launcher:hover { background: var(--surface); border-color: var(--accent); }
+      .launcher[hidden], .panel[hidden] { display: none; }
 
       .panel {
-        width: 400px;
+        width: 410px;
         max-width: calc(100vw - 24px);
         max-height: calc(100vh - 64px);
         background: var(--bg);
@@ -619,18 +724,8 @@
         border-bottom: 1px solid var(--border-subtle);
       }
 
-      .title {
-        margin: 0;
-        font-size: 14px;
-        font-weight: 700;
-        color: var(--text);
-      }
-
-      .context {
-        margin-top: 2px;
-        font-size: 12px;
-        color: var(--muted);
-      }
+      .title { margin: 0; font-size: 14px; font-weight: 700; color: var(--text); }
+      .context { margin-top: 2px; font-size: 12px; color: var(--muted); }
 
       .btn-close {
         background: transparent;
@@ -642,11 +737,7 @@
         font-weight: 500;
         min-height: 30px;
       }
-
-      .btn-close:hover {
-        color: var(--text);
-        background: var(--surface);
-      }
+      .btn-close:hover { color: var(--text); background: var(--surface); }
 
       .toolbar {
         display: flex;
@@ -667,35 +758,17 @@
         background: var(--bg);
         color: var(--text);
       }
-
-      .btn:hover:not(:disabled) {
-        background: var(--surface);
-      }
+      .btn:hover:not(:disabled) { background: var(--surface); }
 
       .btn-primary {
         background: var(--accent);
         border-color: var(--accent);
         color: var(--accent-text);
       }
+      .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+      .btn-primary:disabled { background: var(--surface); border-color: var(--border); color: var(--muted); opacity: 0.7; }
 
-      .btn-primary:hover:not(:disabled) {
-        background: var(--accent-hover);
-        border-color: var(--accent-hover);
-      }
-
-      .btn-primary:disabled {
-        background: var(--surface);
-        border-color: var(--border);
-        color: var(--muted);
-        opacity: 0.7;
-      }
-
-      .btn-sm {
-        min-height: 30px;
-        padding: 4px 10px;
-        font-size: 12px;
-        font-weight: 500;
-      }
+      .btn-sm { min-height: 30px; padding: 4px 10px; font-size: 12px; font-weight: 500; }
 
       .btn-link {
         background: transparent;
@@ -706,11 +779,7 @@
         color: var(--muted);
         min-height: 28px;
       }
-
-      .btn-link:hover {
-        color: var(--text);
-        text-decoration: underline;
-      }
+      .btn-link:hover { color: var(--text); text-decoration: underline; }
 
       .summary {
         padding: 8px 14px;
@@ -720,22 +789,9 @@
         font-variant-numeric: tabular-nums;
       }
 
-      .list {
-        overflow-y: auto;
-        display: flex;
-        flex-direction: column;
-      }
-
-      .empty {
-        padding: 20px 14px;
-        font-size: 12.5px;
-        color: var(--muted);
-      }
-
-      .empty.ok {
-        color: var(--accent);
-        font-weight: 600;
-      }
+      .list { overflow-y: auto; display: flex; flex-direction: column; }
+      .empty { padding: 20px 14px; font-size: 12.5px; color: var(--muted); }
+      .empty.ok { color: var(--accent); font-weight: 600; }
 
       .row {
         padding: 11px 14px;
@@ -744,29 +800,11 @@
         flex-direction: column;
         gap: 6px;
       }
+      .row:last-child { border-bottom: none; }
 
-      .row:last-child {
-        border-bottom: none;
-      }
-
-      .row-head {
-        display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 8px;
-      }
-
-      .row-name {
-        font-size: 13px;
-        font-weight: 600;
-        color: var(--text);
-      }
-
-      .row-meta {
-        font-size: 12px;
-        font-weight: 400;
-        color: var(--muted);
-      }
+      .row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+      .row-name { font-size: 13px; font-weight: 600; color: var(--text); }
+      .row-meta { font-size: 12px; font-weight: 400; color: var(--muted); }
 
       .trace {
         font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
@@ -777,11 +815,7 @@
         padding: 4px 8px;
         border-radius: 4px;
       }
-
-      .trace-info {
-        color: var(--muted);
-        background: var(--surface);
-      }
+      .trace-info { color: var(--muted); background: var(--surface); }
 
       .warn {
         font-size: 12px;
@@ -791,12 +825,7 @@
         border-radius: 4px;
       }
 
-      .actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        margin-top: 2px;
-      }
+      .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 
       .footer {
         padding: 8px 14px;
@@ -812,7 +841,7 @@
         <div class="header">
           <div>
             <h2 class="title">SPDT Validator</h2>
-            <div id="context" class="context">Blok III Produksi dan Blok V Konsumsi</div>
+            <div id="context" class="context">Blok III, IV, V, dan VI</div>
           </div>
           <button id="btnClose" type="button" class="btn-close" aria-label="Tutup panel">Tutup</button>
         </div>
@@ -822,7 +851,7 @@
           <button id="btnAutoFix" type="button" class="btn btn-primary" disabled>Perbaiki Semua (0)</button>
         </div>
 
-        <div id="summary" class="summary">Buka tab Blok III atau Blok V lalu tekan Pindai Halaman.</div>
+        <div id="summary" class="summary">Tekan Pindai Halaman pada tab Blok III, IV, V, atau VI.</div>
         <div id="list" class="list"></div>
         <div class="footer">Perubahan tidak disimpan otomatis. Periksa hasil lalu tekan Simpan di SPDT NTP.</div>
       </div>
@@ -841,7 +870,7 @@
   const summaryEl = shadow.getElementById('summary');
   const listEl = shadow.getElementById('list');
 
-  let activeMode = null; // 'blok5' | 'blok3' | null
+  let activeMode = null; // 'blok5' | 'blok3' | 'blok6' | 'generic' | null
   let scannedItems = [];
 
   function syncTheme() {
@@ -854,17 +883,17 @@
 
   function renderScan() {
     syncTheme();
-    const blok5 = findBlokVRows();
-    const blok3 = blok5.length === 0 ? findBlokIIIRows() : [];
 
+    const blok5 = findBlokVRows();
     if (blok5.length > 0) {
       activeMode = 'blok5';
       scannedItems = blok5;
-      contextEl.textContent = 'Blok V: Konsumsi (Kode 146 dan 147)';
+      contextEl.textContent = 'Blok V: Konsumsi Makanan (Kode 146 dan 147)';
       renderBlokV(blok5);
       return;
     }
 
+    const blok3 = findBlokIIIRows();
     if (blok3.length > 0) {
       activeMode = 'blok3';
       scannedItems = blok3;
@@ -873,20 +902,39 @@
       return;
     }
 
+    const blok6 = findBlokVIRows();
+    if (blok6.length > 0) {
+      activeMode = 'blok6';
+      scannedItems = blok6;
+      contextEl.textContent = 'Blok VI: Konsumsi Non-Makanan';
+      renderBlokVI(blok6);
+      return;
+    }
+
+    const generic = findGenericInvalidInputs();
+    if (generic.length > 0) {
+      activeMode = 'generic';
+      scannedItems = generic;
+      contextEl.textContent = 'Deteksi Input Invalid (Halaman Aktif)';
+      renderGeneric(generic);
+      return;
+    }
+
     activeMode = null;
     scannedItems = [];
-    contextEl.textContent = 'Blok III Produksi dan Blok V Konsumsi';
-    summaryEl.textContent = 'Tabel Blok III atau Blok V belum ditemukan di tampilan saat ini.';
+    contextEl.textContent = 'Blok III, IV, V, dan VI';
+    summaryEl.textContent = 'Tidak ada tabel Blok III/V/VI maupun input invalid yang terdeteksi.';
     btnAutoFix.disabled = true;
     btnAutoFix.textContent = 'Perbaiki Semua (0)';
-    listEl.innerHTML = '<div class="empty">Buka tab Blok III (Produksi) atau Blok V (Konsumsi), lalu tekan Pindai Halaman.</div>';
+    listEl.innerHTML = '<div class="empty">Buka tab yang ingin diperiksa lalu tekan Pindai Halaman.</div>';
   }
 
   function renderBlokIII(items) {
-    const errored = items.filter((it) => it.data.e067);
-    summaryEl.textContent = `${items.length} baris bulanan dipindai, ${errored.length} error Kode 067.`;
-    btnAutoFix.disabled = errored.length === 0;
-    btnAutoFix.textContent = `Perbaiki K7 Semua (${errored.length})`;
+    const errored = items.filter((it) => it.data.e067 || it.data.invalidCols.length > 0);
+    const fixable = items.filter((it) => it.data.e067);
+    summaryEl.textContent = `${items.length} baris bulanan dipindai, ${errored.length} bermasalah.`;
+    btnAutoFix.disabled = fixable.length === 0;
+    btnAutoFix.textContent = `Perbaiki K7 Semua (${fixable.length})`;
 
     if (errored.length === 0) {
       listEl.innerHTML = '<div class="empty ok">Semua baris Blok III yang terlihat sudah valid (0 error Kode 067).</div>';
@@ -895,8 +943,20 @@
 
     listEl.innerHTML = errored.map((item) => {
       const d = item.data;
+      if (!d.e067) {
+        return `
+          <div class="row">
+            <div class="row-head">
+              <div class="row-name">${escapeHtml(item.commodity)} <span class="row-meta">(${escapeHtml(item.periode)})</span></div>
+              <button type="button" class="btn-link" data-act="goto" data-idx="${item.index}">Lihat</button>
+            </div>
+            <div class="trace trace-info">Hitung valid (K7 = K8+K10+K11), namun SPDT masih menandai merah (${d.invalidCols.join(', ')}). Tekan Simpan untuk validasi ulang.</div>
+          </div>
+        `;
+      }
+
       const fixK8Btn = d.k8ForK7 >= 0
-        ? `<button type="button" class="btn btn-sm" data-act="b3-k8" data-idx="${item.index}">Ubah K8 jadi ${formatQty(d.k8ForK7)}</button>`
+        ? `<button type="button" class="btn btn-sm" data-act="b3-k8" data-idx="${item.index}">Ubah K8 jadi ${formatScaled(d.k8ForK7)}</button>`
         : '';
 
       return `
@@ -905,9 +965,9 @@
             <div class="row-name">${escapeHtml(item.commodity)} <span class="row-meta">(${escapeHtml(item.periode)})</span></div>
             <button type="button" class="btn-link" data-act="goto" data-idx="${item.index}">Lihat</button>
           </div>
-          <div class="trace">Kode 067 | K7: ${formatQty(d.k7)}, K8+K10+K11: ${formatQty(d.sumUse)}, selisih: ${formatQty(d.diff067, { signed: true })}</div>
+          <div class="trace">Kode 067 | K7: ${formatScaled(d.k7)}, K8+K10+K11: ${formatScaled(d.sumUse)}, selisih: ${formatScaled(d.diff067, { signed: true })}</div>
           <div class="actions">
-            <button type="button" class="btn btn-sm btn-primary" data-act="b3-k7" data-idx="${item.index}">Ubah K7 jadi ${formatQty(d.sumUse)}</button>
+            <button type="button" class="btn btn-sm btn-primary" data-act="b3-k7" data-idx="${item.index}">Ubah K7 jadi ${formatScaled(d.sumUse)}</button>
             ${fixK8Btn}
           </div>
         </div>
@@ -916,11 +976,11 @@
   }
 
   function renderBlokV(items) {
-    const errored = items.filter((it) => it.analysis.e146 || it.analysis.e147);
+    const errored = items.filter((it) => it.analysis.e146 || it.analysis.e147 || it.analysis.invalidCols.length > 0);
     const autoFixable = errored.filter((it) => it.analysis.diagnosis === 'ROUNDING' && it.analysis.optA.applicable);
     const splittable = items.filter((it) => it.analysis.canSplit7);
 
-    summaryEl.textContent = `${items.length} komoditas dipindai, ${errored.length} error, ${autoFixable.length} pembulatan siap diperbaiki.`;
+    summaryEl.textContent = `${items.length} komoditas dipindai, ${errored.length} bermasalah, ${autoFixable.length} pembulatan siap diperbaiki.`;
     btnAutoFix.disabled = autoFixable.length === 0;
     btnAutoFix.textContent = `Perbaiki Pembulatan (${autoFixable.length})`;
 
@@ -932,18 +992,33 @@
     const rowsHtml = [];
     for (const item of errored) {
       const a = item.analysis;
+
+      // Math is balanced, but SPDT still has red border (e.g., needs Simpan or other rule)
+      if (!a.e146 && !a.e147 && a.invalidCols.length > 0) {
+        rowsHtml.push(`
+          <div class="row">
+            <div class="row-head">
+              <div class="row-name">${escapeHtml(item.commodity)} ${item.unit ? `<span class="row-meta">(${escapeHtml(item.unit)})</span>` : ''}</div>
+              <button type="button" class="btn-link" data-act="goto" data-idx="${item.index}">Lihat</button>
+            </div>
+            <div class="trace trace-info">Penjumlahan sudah cocok (selisih 0), kolom merah SPDT: ${a.invalidCols.join(', ')}. Tekan Simpan untuk validasi ulang atau periksa isian lainnya.</div>
+          </div>
+        `);
+        continue;
+      }
+
       const errCode = a.e146 && a.e147 ? 'Kode 146 dan 147' : (a.e146 ? 'Kode 146' : 'Kode 147');
       const diffs = [];
-      if (a.e146) diffs.push(`146: ${formatQty(a.diff146, { signed: true })}`);
-      if (a.e147) diffs.push(`147: ${formatVal(a.diff147, { signed: true })}`);
+      if (a.e146) diffs.push(`146: ${formatScaled(a.diff146, { signed: true })}`);
+      if (a.e147) diffs.push(`147: ${formatScaled(a.diff147, { signed: true })}`);
 
       const optALabel = [];
-      if (a.e146) optALabel.push(`K17: ${formatQty(a.optA.qty7)}`);
-      if (a.e147) optALabel.push(`K18: ${formatVal(a.optA.val7)}`);
+      if (a.e146) optALabel.push(`K17: ${formatScaled(a.optA.qty7)}`);
+      if (a.e147) optALabel.push(`K18: ${formatScaled(a.optA.val7)}`);
 
       const optBLabel = [];
-      if (a.e146) optBLabel.push(`K19: ${formatQty(a.optB.totalQty)}`);
-      if (a.e147) optBLabel.push(`K20: ${formatVal(a.optB.totalVal)}`);
+      if (a.e146) optBLabel.push(`K19: ${formatScaled(a.optB.totalQty)}`);
+      if (a.e147) optBLabel.push(`K20: ${formatScaled(a.optB.totalVal)}`);
 
       const warnHtml = [...a.commaWarnings, ...a.priceWarnings]
         .map((w) => `<div class="warn">${escapeHtml(w)}</div>`)
@@ -984,6 +1059,56 @@
     }
 
     listEl.innerHTML = rowsHtml.join('');
+  }
+
+  function renderBlokVI(items) {
+    const errored = items.filter((it) => it.data.hasError);
+    const fixable = errored.filter((it) => it.data.k7LessThanK6);
+    summaryEl.textContent = `${items.length} komoditas Blok VI dipindai, ${errored.length} bermasalah.`;
+    btnAutoFix.disabled = fixable.length === 0;
+    btnAutoFix.textContent = `Samakan K7 Semua (${fixable.length})`;
+
+    if (errored.length === 0) {
+      listEl.innerHTML = '<div class="empty ok">Semua baris Blok VI yang terlihat tidak memiliki error.</div>';
+      return;
+    }
+
+    listEl.innerHTML = errored.map((item) => {
+      const d = item.data;
+      const issueHtml = d.issues.map((msg) => `<div class="trace">${escapeHtml(msg)}</div>`).join('');
+      const actions = [];
+      if (d.k7LessThanK6) {
+        actions.push(`<button type="button" class="btn btn-sm btn-primary" data-act="b6-k7-1x" data-idx="${item.index}">Ubah K7 jadi ${formatScaled(d.k6)} (sama K6)</button>`);
+        actions.push(`<button type="button" class="btn btn-sm" data-act="b6-k7-12x" data-idx="${item.index}">Ubah K7 jadi ${formatScaled(d.k6 * 12)} (12x K6)</button>`);
+      }
+
+      return `
+        <div class="row">
+          <div class="row-head">
+            <div class="row-name">${escapeHtml(item.commodity)} ${item.unit ? `<span class="row-meta">(${escapeHtml(item.unit)})</span>` : ''}</div>
+            <button type="button" class="btn-link" data-act="goto-b6" data-idx="${item.index}">Lihat</button>
+          </div>
+          ${issueHtml}
+          ${actions.length ? `<div class="actions">${actions.join('')}</div>` : ''}
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderGeneric(items) {
+    summaryEl.textContent = `Ditemukan ${items.length} kotak input yang ditandai merah oleh SPDT.`;
+    btnAutoFix.disabled = true;
+    btnAutoFix.textContent = 'Perbaiki Semua (0)';
+
+    listEl.innerHTML = items.map((item) => `
+      <div class="row">
+        <div class="row-head">
+          <div class="row-name">${escapeHtml(item.label)}</div>
+          <button type="button" class="btn-link" data-act="goto-gen" data-idx="${item.index}">Fokus</button>
+        </div>
+        <div class="trace">Nilai saat ini: ${escapeHtml(item.valueText)}</div>
+      </div>
+    `).join('');
   }
 
   function closePanel() {
@@ -1034,6 +1159,17 @@
       }
       renderScan();
       summaryEl.textContent = `Selesai: ${fixed} dari ${targets.length} baris Blok III diperbaiki (K7). Periksa lalu tekan Simpan.`;
+    } else if (activeMode === 'blok6') {
+      const targets = scannedItems.filter((it) => it.data.k7LessThanK6);
+      if (!targets.length) return;
+      btnAutoFix.disabled = true;
+      btnAutoFix.textContent = 'Memproses...';
+      let fixed = 0;
+      for (const item of targets) {
+        if (await applyBlok6FixK7(item, 1)) fixed += 1;
+      }
+      renderScan();
+      summaryEl.textContent = `Selesai: ${fixed} dari ${targets.length} baris Blok VI disamakan (K7 = K6). Periksa lalu tekan Simpan.`;
     }
   });
 
@@ -1045,7 +1181,12 @@
 
     const act = btn.dataset.act;
     if (act === 'goto') {
-      highlightRow(item.container);
+      highlightElement(item.container);
+    } else if (act === 'goto-b6') {
+      const targetInput = item.data.invalidInputs[0]?.el || item.inputs.k7;
+      highlightElement(item.container, targetInput);
+    } else if (act === 'goto-gen') {
+      highlightElement(item.container, item.input);
     } else if (act === 'optA') {
       btn.disabled = true;
       await applyBlokVOptA(item);
@@ -1065,6 +1206,14 @@
     } else if (act === 'b3-k8') {
       btn.disabled = true;
       await applyBlok3FixK8(item);
+      renderScan();
+    } else if (act === 'b6-k7-1x') {
+      btn.disabled = true;
+      await applyBlok6FixK7(item, 1);
+      renderScan();
+    } else if (act === 'b6-k7-12x') {
+      btn.disabled = true;
+      await applyBlok6FixK7(item, 12);
       renderScan();
     }
   });
