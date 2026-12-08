@@ -1,6 +1,9 @@
-# SPDT NTP Blok V Auto-Balancer (Chrome / Brave / Edge Extension)
+# SPDT NTP Auto-Balancer (Chrome / Brave / Edge Extension)
 
-Extension ringan (Manifest V3, 100% lokal) untuk memindai dan memperbaiki error **Kode 146 & 147** langsung di halaman **Blok V SPDT NTP** (Vue + PrimeVue `InputNumber`).
+Extension ringan (Manifest V3, 100% lokal) untuk memindai dan memperbaiki error validasi langsung di halaman **SPDT NTP** (Vue + PrimeVue `InputNumber`):
+
+- **Blok V Konsumsi (Kode 146 & 147):** pembulatan H-7 (Opsi A), penyesuaian Total (Opsi B), deteksi salah koma (Opsi C), dan Bagi Rata 7 Hari.
+- **Blok III Produksi (Kode 067):** menyamakan `B3K7` (Produksi Dipanen/Dihasilkan) dengan `B3K8 + B3K10 + B3K11` (Dijual + Dikonsumsi Sendiri + Lainnya), atau menyamakan `B3K8`.
 
 ## Cara Pasang (1 Menit)
 

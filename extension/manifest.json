@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "SPDT NTP Blok V Auto-Balancer",
-  "version": "1.1.0",
-  "description": "Scan dan perbaiki otomatis error Kode 146 & 147 (pembulatan H-7 / Total / bagi rata 7 hari) langsung di halaman Blok V SPDT NTP.",
+  "name": "SPDT NTP Auto-Balancer (Blok III & V)",
+  "version": "1.2.0",
+  "description": "Scan dan perbaiki otomatis error Kode 146 & 147 (Blok V Konsumsi) serta Kode 067 (Blok III Produksi) langsung di halaman SPDT NTP.",
   "permissions": ["activeTab", "scripting"],
   "action": {
     "default_title": "Buka SPDT NTP Helper di tab ini"

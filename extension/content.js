@@ -19,7 +19,7 @@
 
   const DAY_LABELS = ['H-1', 'H-2', 'H-3', 'H-4', 'H-5', 'H-6', 'H-7'];
   const QTY_COLS = [5, 7, 9, 11, 13, 15, 17];
-  const VAL_COLS = [6, 8, 10, 12, 14, 16, 18];
+  const MONTH_RE = /^(Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember)\s+\d{4}$/i;
 
   function sum(arr) {
     return arr.reduce((a, b) => a + b, 0);
@@ -74,6 +74,11 @@
         : cleaned.replace(/,/g, '');
     } else if (cleaned.includes(',')) {
       normalized = cleaned.replace(',', '.');
+    } else if (cleaned.includes('.')) {
+      const parts = cleaned.split('.');
+      if (parts.length > 2) {
+        normalized = cleaned.replace(/\./g, '');
+      }
     }
     const [intDigits, fracDigits = ''] = normalized.split('.');
     const intVal = Number(intDigits || '0');
@@ -182,7 +187,8 @@
     return Math.abs(ratio - target) / target <= tol;
   }
 
-  function analyzeRow(row) {
+  // --- Blok V Analysis (Kode 146 & 147) ---
+  function analyzeBlokVRow(row) {
     const sumQty = sum(row.qty);
     const sumVal = sum(row.val);
     const missingTotalQty = row.totalQty === null;
@@ -192,15 +198,12 @@
     const e146 = !missingTotalQty && diff146 !== 0;
     const e147 = !missingTotalVal && diff147 !== 0;
 
-    // Special case: Total filled, daily all empty => eligible for Generator Bagi Rata 7 Hari
     const canSplit7 = (sumQty === 0 && sumVal === 0) && ((row.totalQty || 0) > 0 || (row.totalVal || 0) > 0);
 
-    // Option A
     const qty7 = missingTotalQty ? null : row.totalQty - sum(row.qty.slice(0, 6));
     const val7 = missingTotalVal ? null : row.totalVal - sum(row.val.slice(0, 6));
     const optAValid = (e146 || e147) && !(e146 && (missingTotalQty || qty7 < 0)) && !(e147 && (missingTotalVal || val7 < 0));
 
-    // Option C: Comma & Price anomalies
     const commaWarnings = [];
     const priceWarnings = [];
     const posQty = [];
@@ -277,32 +280,31 @@
     };
   }
 
-  // --- PrimeVue DOM Scanner & Writer ---
+  // --- PrimeVue DOM Scanners ---
+  const INPUT_SELECTOR = 'input.p-inputnumber-input:not(:disabled), input[role="spinbutton"]:not(:disabled)';
+
   function findBlokVRows() {
-    const selector = 'input.p-inputnumber-input:not(:disabled), input[role="spinbutton"]:not(:disabled)';
     const rows = [];
     const seenContainers = new Set();
 
-    // Strategy 1: Standard <tr> rows
     document.querySelectorAll('tr').forEach((tr) => {
-      const inputs = Array.from(tr.querySelectorAll(selector));
+      const inputs = Array.from(tr.querySelectorAll(INPUT_SELECTOR));
       if (inputs.length >= 16) {
         seenContainers.add(tr);
         rows.push({ container: tr, inputs: inputs.slice(0, 16) });
       }
     });
 
-    // Strategy 2: Fallback for div/grid-based rows
     if (rows.length === 0) {
-      const allInputs = Array.from(document.querySelectorAll(selector));
+      const allInputs = Array.from(document.querySelectorAll(INPUT_SELECTOR));
       for (const inp of allInputs) {
         let parent = inp.parentElement;
         while (parent && parent !== document.body) {
-          const count = parent.querySelectorAll(selector).length;
+          const count = parent.querySelectorAll(INPUT_SELECTOR).length;
           if (count >= 16 && count <= 20) {
             if (!seenContainers.has(parent)) {
               seenContainers.add(parent);
-              const inputs = Array.from(parent.querySelectorAll(selector)).slice(0, 16);
+              const inputs = Array.from(parent.querySelectorAll(INPUT_SELECTOR)).slice(0, 16);
               rows.push({ container: parent, inputs });
             }
             break;
@@ -314,7 +316,6 @@
     }
 
     return rows.map((r, idx) => {
-      // Extract commodity & unit labels from PrimeVue select/dropdown elements in the row
       const labels = Array.from(
         r.container.querySelectorAll('.p-select-label, .p-dropdown-label, [role="combobox"]'),
       )
@@ -341,17 +342,89 @@
       };
 
       return {
+        kind: 'blok5',
         index: idx,
         container: r.container,
         inputs: r.inputs,
         commodity,
         unit,
         rowData,
-        analysis: analyzeRow(rowData),
+        analysis: analyzeBlokVRow(rowData),
       };
     });
   }
 
+  /**
+   * Scan Blok III Produksi (Kode 067):
+   * B3K7 (Produksi Dipanen/Dihasilkan) == B3K8 (Dijual) + B3K10 (Dikonsumsi Sendiri) + B3K11 (Lainnya).
+   * Identifies each monthly row by its Periode Panen cell ("Oktober 2025", etc.),
+   * then maps the first 5 enabled InputNumber inputs AFTER that cell to [K7, K8, K9, K10, K11].
+   */
+  function findBlokIIIRows() {
+    const rows = [];
+    let currentCommodity = 'Komoditas';
+
+    const allTrs = Array.from(document.querySelectorAll('tr'));
+    for (let t = 0; t < allTrs.length; t += 1) {
+      const tr = allTrs[t];
+
+      // Track nearest commodity dropdown above/inside this block
+      const combo = tr.querySelector('.p-select-label, .p-dropdown-label, [role="combobox"]');
+      if (combo && (combo.textContent || '').trim()) {
+        currentCommodity = combo.textContent.trim();
+      }
+
+      // Find Periode Panen cell matching "Bulan YYYY"
+      const cells = Array.from(tr.children);
+      let periodeCell = null;
+      let periodeText = '';
+      for (const cell of cells) {
+        const txt = (cell.textContent || '').trim();
+        if (MONTH_RE.test(txt)) {
+          periodeCell = cell;
+          periodeText = txt;
+          break;
+        }
+      }
+      if (!periodeCell) continue;
+
+      // Collect enabled InputNumber inputs appearing AFTER the Periode Panen cell
+      const afterInputs = Array.from(tr.querySelectorAll(INPUT_SELECTOR)).filter(
+        (inp) => Boolean(periodeCell.compareDocumentPosition(inp) & Node.DOCUMENT_POSITION_FOLLOWING),
+      );
+      if (afterInputs.length < 5) continue;
+
+      const k7Input = afterInputs[0];
+      const k8Input = afterInputs[1];
+      // afterInputs[2] is K9 (Nilai 000 Rp)
+      const k10Input = afterInputs[3];
+      const k11Input = afterInputs[4];
+
+      const k7 = readInputNumber(k7Input, 'qty').value;
+      const k8 = readInputNumber(k8Input, 'qty').value;
+      const k10 = readInputNumber(k10Input, 'qty').value;
+      const k11 = readInputNumber(k11Input, 'qty').value;
+
+      const sumUse = k8 + k10 + k11;
+      const diff067 = k7 - sumUse;
+      const e067 = diff067 !== 0;
+      const k8ForK7 = k7 - k10 - k11;
+
+      rows.push({
+        kind: 'blok3',
+        index: rows.length,
+        container: tr,
+        commodity: currentCommodity,
+        periode: periodeText,
+        inputs: { k7: k7Input, k8: k8Input, k10: k10Input, k11: k11Input },
+        data: { k7, k8, k10, k11, sumUse, diff067, e067, k8ForK7 },
+      });
+    }
+
+    return rows;
+  }
+
+  // --- PrimeVue Writer ---
   const nativeValueSetter = Object.getOwnPropertyDescriptor(
     window.HTMLInputElement.prototype,
     'value',
@@ -377,7 +450,6 @@
     el.dispatchEvent(new Event('change', { bubbles: true }));
     el.blur();
 
-    // Brief visual highlight on the modified SPDT cell
     const prevOutline = el.style.outline;
     el.style.outline = '3px solid #22c55e';
     setTimeout(() => { el.style.outline = prevOutline; }, 1600);
@@ -387,43 +459,40 @@
     return verify.value === numericValue;
   }
 
-  async function applyOptionA(item) {
+  async function applyBlokVOptA(item) {
     const { analysis, inputs } = item;
     if (!analysis.optA.applicable) return false;
     let ok = true;
-    if (analysis.e146) {
-      ok = (await setPrimeVueInput(inputs[12], analysis.optA.qty7, 'qty')) && ok;
-    }
-    if (analysis.e147) {
-      ok = (await setPrimeVueInput(inputs[13], analysis.optA.val7, 'val')) && ok;
-    }
+    if (analysis.e146) ok = (await setPrimeVueInput(inputs[12], analysis.optA.qty7, 'qty')) && ok;
+    if (analysis.e147) ok = (await setPrimeVueInput(inputs[13], analysis.optA.val7, 'val')) && ok;
     return ok;
   }
 
-  async function applyOptionB(item) {
+  async function applyBlokVOptB(item) {
     const { analysis, inputs } = item;
     let ok = true;
-    if (analysis.e146) {
-      ok = (await setPrimeVueInput(inputs[14], analysis.optB.totalQty, 'qty')) && ok;
-    }
-    if (analysis.e147) {
-      ok = (await setPrimeVueInput(inputs[15], analysis.optB.totalVal, 'val')) && ok;
-    }
+    if (analysis.e146) ok = (await setPrimeVueInput(inputs[14], analysis.optB.totalQty, 'qty')) && ok;
+    if (analysis.e147) ok = (await setPrimeVueInput(inputs[15], analysis.optB.totalVal, 'val')) && ok;
     return ok;
   }
 
-  async function applySplit7(item) {
+  async function applyBlokVSplit7(item) {
     const { rowData, inputs } = item;
     const qDays = split7Qty(rowData.totalQty || 0);
     const vDays = split7Val(rowData.totalVal || 0);
     for (let d = 0; d < 7; d += 1) {
-      if ((rowData.totalQty || 0) > 0) {
-        await setPrimeVueInput(inputs[d * 2], qDays[d], 'qty');
-      }
-      if ((rowData.totalVal || 0) > 0) {
-        await setPrimeVueInput(inputs[d * 2 + 1], vDays[d], 'val');
-      }
+      if ((rowData.totalQty || 0) > 0) await setPrimeVueInput(inputs[d * 2], qDays[d], 'qty');
+      if ((rowData.totalVal || 0) > 0) await setPrimeVueInput(inputs[d * 2 + 1], vDays[d], 'val');
     }
+  }
+
+  async function applyBlok3FixK7(item) {
+    return setPrimeVueInput(item.inputs.k7, item.data.sumUse, 'qty');
+  }
+
+  async function applyBlok3FixK8(item) {
+    if (item.data.k8ForK7 < 0) return false;
+    return setPrimeVueInput(item.inputs.k8, item.data.k8ForK7, 'qty');
   }
 
   function highlightRow(container) {
@@ -455,7 +524,7 @@
       }
       .fab:hover { background: #1d66d4; }
       .panel {
-        width: 410px; max-width: calc(100vw - 24px); max-height: calc(100vh - 80px);
+        width: 420px; max-width: calc(100vw - 24px); max-height: calc(100vh - 80px);
         background: #18202c; border: 1px solid #334155; border-radius: 12px;
         box-shadow: 0 14px 36px rgba(0,0,0,0.5); display: flex; flex-direction: column; overflow: hidden;
       }
@@ -486,7 +555,6 @@
       .btn-ok:disabled { background: #334155; color: #64748b; cursor: not-allowed; }
       .btn-h7 { background: #1d4ed8; color: #fff; }
       .btn-total { background: #c2410c; color: #fff; }
-      .btn-ghost { background: #0f172a; color: #cbd5e1; border: 1px solid #334155; }
       .summary {
         padding: 8px 14px; font-size: 12px; color: #cbd5e1; background: #131b26;
         border-bottom: 1px solid #263244;
@@ -517,30 +585,32 @@
     <div id="panel" class="panel">
       <div class="hdr">
         <div>
-          <h2>⚡ SPDT Blok V Auto-Balancer</h2>
-          <div class="hdr-sub">Deteksi &amp; perbaiki Kode 146 / 147 langsung di halaman</div>
+          <h2>⚡ SPDT Auto-Balancer</h2>
+          <div id="hdrSub" class="hdr-sub">Blok III Produksi (067) &amp; Blok V Konsumsi (146/147)</div>
         </div>
         <button id="btnClose" class="icon-btn" title="Tutup">✕</button>
       </div>
       <div class="toolbar">
-        <button id="btnScan" class="btn btn-primary">🔍 Scan Blok V</button>
-        <button id="btnAutoFix" class="btn btn-ok" disabled>⚡ Auto-Fix Pembulatan (0)</button>
+        <button id="btnScan" class="btn btn-primary">🔍 Scan Halaman</button>
+        <button id="btnAutoFix" class="btn btn-ok" disabled>⚡ Auto-Fix (0)</button>
       </div>
-      <div id="summary" class="summary">Klik "Scan Blok V" saat berada di tab Blok V.</div>
+      <div id="summary" class="summary">Klik "Scan Halaman" saat berada di tab Blok III atau Blok V.</div>
       <div id="body" class="body"></div>
-      <div class="footer">Catatan: Bot tidak menekan Simpan otomatis. Cek kembali lalu klik tombol Simpan di SPDT NTP.</div>
+      <div class="footer">Bot tidak menekan Simpan otomatis. Periksa hasil lalu klik Simpan di SPDT NTP.</div>
     </div>
     <button id="fab" class="fab" hidden>⚡ SPDT Helper</button>
   `;
 
   const panel = shadow.getElementById('panel');
   const fab = shadow.getElementById('fab');
+  const hdrSub = shadow.getElementById('hdrSub');
   const btnClose = shadow.getElementById('btnClose');
   const btnScan = shadow.getElementById('btnScan');
   const btnAutoFix = shadow.getElementById('btnAutoFix');
   const summaryEl = shadow.getElementById('summary');
   const bodyEl = shadow.getElementById('body');
 
+  let activeMode = null; // 'blok5' | 'blok3' | null
   let scannedItems = [];
 
   function escapeHtml(s) {
@@ -548,20 +618,79 @@
   }
 
   function renderScan() {
-    scannedItems = findBlokVRows();
-    if (scannedItems.length === 0) {
-      summaryEl.textContent = 'Tidak ditemukan baris input Blok V (K5–K20) di tampilan saat ini.';
-      btnAutoFix.disabled = true;
-      btnAutoFix.textContent = '⚡ Auto-Fix Pembulatan (0)';
-      bodyEl.innerHTML = '<div class="empty">Pastikan Anda sudah membuka <strong>tab Blok V</strong> pada kuesioner SPDT26-K lalu klik <strong>Scan Blok V</strong>.</div>';
+    // Auto-detect Blok V vs Blok III
+    const blok5 = findBlokVRows();
+    const blok3 = blok5.length === 0 ? findBlokIIIRows() : [];
+
+    if (blok5.length > 0) {
+      activeMode = 'blok5';
+      scannedItems = blok5;
+      hdrSub.textContent = 'Terdeteksi: Blok V Konsumsi (Kode 146 & 147)';
+      renderBlokV(blok5);
       return;
     }
 
-    const errored = scannedItems.filter((it) => it.analysis.e146 || it.analysis.e147);
-    const autoFixable = errored.filter((it) => it.analysis.diagnosis === 'ROUNDING' && it.analysis.optA.applicable);
-    const splittable = scannedItems.filter((it) => it.analysis.canSplit7);
+    if (blok3.length > 0) {
+      activeMode = 'blok3';
+      scannedItems = blok3;
+      hdrSub.textContent = 'Terdeteksi: Blok III Produksi (Kode 067)';
+      renderBlokIII(blok3);
+      return;
+    }
 
-    summaryEl.textContent = `${scannedItems.length} komoditas dipindai • ${errored.length} error (146/147) • ${autoFixable.length} siap auto-fix pembulatan`;
+    activeMode = null;
+    scannedItems = [];
+    hdrSub.textContent = 'Blok III Produksi (067) & Blok V Konsumsi (146/147)';
+    summaryEl.textContent = 'Tidak ditemukan tabel Blok III maupun Blok V di tampilan saat ini.';
+    btnAutoFix.disabled = true;
+    btnAutoFix.textContent = '⚡ Auto-Fix (0)';
+    bodyEl.innerHTML = '<div class="empty">Buka <strong>tab Blok III</strong> (Produksi) atau <strong>tab Blok V</strong> (Konsumsi), lalu klik <strong>Scan Halaman</strong>.</div>';
+  }
+
+  function renderBlokIII(items) {
+    const errored = items.filter((it) => it.data.e067);
+    summaryEl.textContent = `${items.length} baris bulanan dipindai • ${errored.length} error Kode 067`;
+    btnAutoFix.disabled = errored.length === 0;
+    btnAutoFix.textContent = `⚡ Auto-Fix K7 (${errored.length})`;
+
+    if (errored.length === 0) {
+      bodyEl.innerHTML = '<div class="empty" style="color:#86efac;">✓ Semua baris Blok III yang terlihat sudah <strong>VALID (0 error 067)</strong>!</div>';
+      return;
+    }
+
+    const cards = errored.map((item) => {
+      const d = item.data;
+      const fixK8Btn = d.k8ForK7 >= 0
+        ? `<button class="btn btn-total" data-act="b3-k8" data-idx="${item.index}">Samakan K8 Dijual → ${formatQty(d.k8ForK7)}</button>`
+        : '';
+
+      return `
+        <div class="card">
+          <div class="card-top">
+            <div class="name">${escapeHtml(item.commodity)} <span class="unit">&bull; ${escapeHtml(item.periode)}</span></div>
+            <button class="icon-btn" data-act="goto" data-idx="${item.index}">Lihat</button>
+          </div>
+          <div class="badges">
+            <span class="b-err">ERROR 067 (Selisih: ${formatQty(d.diff067, { signed: true })})</span>
+            <span class="b-rec">K7: ${formatQty(d.k7)} vs K8+K10+K11: ${formatQty(d.sumUse)}</span>
+          </div>
+          <div class="actions">
+            <button class="btn btn-h7" data-act="b3-k7" data-idx="${item.index}">Samakan K7 Panen → ${formatQty(d.sumUse)}</button>
+            ${fixK8Btn}
+          </div>
+        </div>
+      `;
+    });
+
+    bodyEl.innerHTML = cards.join('');
+  }
+
+  function renderBlokV(items) {
+    const errored = items.filter((it) => it.analysis.e146 || it.analysis.e147);
+    const autoFixable = errored.filter((it) => it.analysis.diagnosis === 'ROUNDING' && it.analysis.optA.applicable);
+    const splittable = items.filter((it) => it.analysis.canSplit7);
+
+    summaryEl.textContent = `${items.length} komoditas dipindai • ${errored.length} error (146/147) • ${autoFixable.length} siap auto-fix`;
     btnAutoFix.disabled = autoFixable.length === 0;
     btnAutoFix.textContent = `⚡ Auto-Fix Pembulatan (${autoFixable.length})`;
 
@@ -571,7 +700,6 @@
     }
 
     const cards = [];
-
     for (const item of errored) {
       const a = item.analysis;
       const errCode = a.e146 && a.e147 ? '146 & 147' : (a.e146 ? '146' : '147');
@@ -643,19 +771,31 @@
   btnScan.addEventListener('click', renderScan);
 
   btnAutoFix.addEventListener('click', async () => {
-    const targets = scannedItems.filter(
-      (it) => (it.analysis.e146 || it.analysis.e147) && it.analysis.diagnosis === 'ROUNDING' && it.analysis.optA.applicable,
-    );
-    if (!targets.length) return;
-    btnAutoFix.disabled = true;
-    btnAutoFix.textContent = 'Memproses...';
-    let fixed = 0;
-    for (const item of targets) {
-      const ok = await applyOptionA(item);
-      if (ok) fixed += 1;
+    if (activeMode === 'blok5') {
+      const targets = scannedItems.filter(
+        (it) => (it.analysis.e146 || it.analysis.e147) && it.analysis.diagnosis === 'ROUNDING' && it.analysis.optA.applicable,
+      );
+      if (!targets.length) return;
+      btnAutoFix.disabled = true;
+      btnAutoFix.textContent = 'Memproses...';
+      let fixed = 0;
+      for (const item of targets) {
+        if (await applyBlokVOptA(item)) fixed += 1;
+      }
+      renderScan();
+      summaryEl.textContent = `✓ Selesai! ${fixed}/${targets.length} baris pembulatan diperbaiki (Opsi A). Cek lalu klik Simpan.`;
+    } else if (activeMode === 'blok3') {
+      const targets = scannedItems.filter((it) => it.data.e067);
+      if (!targets.length) return;
+      btnAutoFix.disabled = true;
+      btnAutoFix.textContent = 'Memproses...';
+      let fixed = 0;
+      for (const item of targets) {
+        if (await applyBlok3FixK7(item)) fixed += 1;
+      }
+      renderScan();
+      summaryEl.textContent = `✓ Selesai! ${fixed}/${targets.length} baris Blok III diperbaiki (K7 = K8+K10+K11). Cek lalu klik Simpan.`;
     }
-    renderScan();
-    summaryEl.textContent = `✓ Selesai! ${fixed}/${targets.length} baris pembulatan diperbaiki (Opsi A). Cek lalu klik Simpan di SPDT.`;
   });
 
   bodyEl.addEventListener('click', async (e) => {
@@ -669,15 +809,23 @@
       highlightRow(item.container);
     } else if (act === 'optA') {
       btn.disabled = true;
-      await applyOptionA(item);
+      await applyBlokVOptA(item);
       renderScan();
     } else if (act === 'optB') {
       btn.disabled = true;
-      await applyOptionB(item);
+      await applyBlokVOptB(item);
       renderScan();
     } else if (act === 'split7') {
       btn.disabled = true;
-      await applySplit7(item);
+      await applyBlokVSplit7(item);
+      renderScan();
+    } else if (act === 'b3-k7') {
+      btn.disabled = true;
+      await applyBlok3FixK7(item);
+      renderScan();
+    } else if (act === 'b3-k8') {
+      btn.disabled = true;
+      await applyBlok3FixK8(item);
       renderScan();
     }
   });
