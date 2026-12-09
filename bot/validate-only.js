@@ -278,15 +278,19 @@ async function ensureFiltersSelected(page, opts, kecamatanCode = null) {
 }
 
 async function goToSamplePage(page, sampleUrl, opts, { forceReload = false, kecamatanCode = null } = {}) {
-  const onSamplePage = /\/sample(\?|$|#)/i.test(page.url());
+  const onSamplePage = /spdt-ntp\.apps\.bps\.go\.id\/sample(\?|$|#)/i.test(page.url());
   if (!onSamplePage || forceReload) {
-    await sleep(1000);
+    await sleep(800);
     try {
       await page.goto(sampleUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
     } catch {
       await sleep(2000);
       await page.goto(sampleUrl, { waitUntil: 'commit', timeout: 60000 });
     }
+    await sleep(1000);
+  }
+  if (/\/login|sso\.bps\.go\.id/i.test(page.url())) {
+    throw new Error('BELUM_LOGIN: Sesi SPDT NTP berada di halaman Login. Silakan login manual di Chrome dulu.');
   }
   await page.locator('#sample-index-search').waitFor({ state: 'visible', timeout: 60000 });
   await waitUntilNoSpinner(page, 25000);
@@ -618,6 +622,10 @@ async function main() {
       await upsertResultToNewSheet(opts.file, rec);
       console.log(`  [Excel] Ditulis ke sheet "${RESULT_SHEET_NAME}" -> ${rec.kesimpulan}`);
     } catch (err) {
+      if (String(err.message).includes('BELUM_LOGIN')) {
+        console.error(`\n[STOP] ${err.message}`);
+        break;
+      }
       rec.kesimpulan = `ERROR BOT: ${err.message.slice(0, 120)}`;
       console.error(`  -> ${rec.kesimpulan}`);
       await upsertResultToNewSheet(opts.file, rec);
