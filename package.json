@@ -9,6 +9,7 @@
     "bot:fix": "node bot/spdt-bot.js --mode=auto-fix"
   },
   "devDependencies": {
+    "exceljs": "^4.4.0",
     "playwright-core": "^1.65.2"
   }
 }

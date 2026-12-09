@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import ExcelJS from 'exceljs';
 
 /**
  * Reads an .xlsx file using Python's built-in zipfile + xml.etree (zero npm deps).
@@ -63,4 +65,30 @@ export function getPendingSamples(samples) {
     const subClean = s.hasilValidasiSubsektor.toLowerCase() === 'clean';
     return !(kClean && subClean);
   });
+}
+
+/**
+ * Updates columns O (Progress Entri), P (Hasil Validasi K), Q (Hasil Validasi Subsektor)
+ * directly in the .xlsx file when validated Clean, creating a one-time .backup.xlsx first.
+ */
+export async function updateSampleCleanInXlsx(xlsxPath, rowNumber, { prodClean, konsClean }) {
+  if (!prodClean && !konsClean) return false;
+
+  const backupPath = xlsxPath.replace(/\.xlsx$/i, '.backup.xlsx');
+  if (!fs.existsSync(backupPath)) {
+    fs.copyFileSync(xlsxPath, backupPath);
+  }
+
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.readFile(xlsxPath);
+  const ws = wb.worksheets[0];
+  const row = ws.getRow(rowNumber);
+
+  if (konsClean) row.getCell('P').value = 'Clean';
+  if (prodClean) row.getCell('Q').value = 'Clean';
+  if (konsClean && prodClean) row.getCell('O').value = 'Clean';
+
+  row.commit();
+  await wb.xlsx.writeFile(xlsxPath);
+  return true;
 }

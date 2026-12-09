@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
-import { readSamplesFromXlsx, getPendingSamples } from './xlsx-reader.js';
+import { readSamplesFromXlsx, getPendingSamples, updateSampleCleanInXlsx } from './xlsx-reader.js';
 
 // --- CLI Args ---
 function parseArgs(argv) {
@@ -903,6 +903,16 @@ async function main() {
       rec.note = opts.mode === 'dry-run' ? 'Dry-run (belum disimpan)' : 'Selesai diproses';
       if (rec.fixesApplied) console.log(`  Perbaikan: ${rec.fixesApplied}`);
       if (rec.remainingErrors) console.log(`  Sisa/Skip: ${rec.remainingErrors}`);
+
+      // Update Excel directly when verified Clean in auto-fix mode
+      if (opts.mode === 'auto-fix') {
+        const prodClean = rec.prodAfter === 'CLEAN';
+        const konsClean = rec.konsAfter === 'CLEAN';
+        if (prodClean || konsClean) {
+          await updateSampleCleanInXlsx(opts.file, sample.rowNumber, { prodClean, konsClean });
+          console.log(`  [Excel] Baris ${sample.rowNumber} diperbarui (K=${konsClean ? 'Clean' : '-'}, Sub=${prodClean ? 'Clean' : '-'})`);
+        }
+      }
     } catch (err) {
       rec.note = `Error bot: ${err.message}`;
       console.error(`  -> ${rec.note}`);
