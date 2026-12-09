@@ -1007,7 +1007,7 @@ async function main() {
         let errInfo = await readErrorCountAndCodes(page);
         console.log(`  [Produksi] Error setelah cek: ${errInfo.badgeCount ?? '?'} (invalid input: ${errInfo.invalidInputs})`);
 
-        if (errInfo.badgeCount === 0) {
+        if (errInfo.badgeCount === 0 && errInfo.invalidInputs === 0) {
           rec.prodAfter = 'CLEAN';
           prodVerifiedClean = true;
           console.log('  [Produksi] 0 error -> lanjut.');
@@ -1062,7 +1062,7 @@ async function main() {
           }
 
           errInfo = await readErrorCountAndCodes(page);
-          if (errInfo.badgeCount === 0) {
+          if (errInfo.badgeCount === 0 && errInfo.invalidInputs === 0) {
             rec.prodAfter = 'CLEAN';
             prodVerifiedClean = true;
             console.log('  [Produksi] Sekarang 0 error (CLEAN) -> lanjut.');
@@ -1110,7 +1110,7 @@ async function main() {
           let errInfo = await readErrorCountAndCodes(page);
           console.log(`  [Konsumsi] Error setelah cek: ${errInfo.badgeCount ?? '?'} (invalid input: ${errInfo.invalidInputs})`);
 
-          if (errInfo.badgeCount === 0) {
+          if (errInfo.badgeCount === 0 && errInfo.invalidInputs === 0) {
             rec.konsAfter = 'CLEAN';
             konsVerifiedClean = true;
             console.log('  [Konsumsi] 0 error -> lanjut.');
@@ -1140,7 +1140,7 @@ async function main() {
               }
             }
             errInfo = await readErrorCountAndCodes(page);
-            if (errInfo.badgeCount === 0) {
+            if (errInfo.badgeCount === 0 && errInfo.invalidInputs === 0) {
               rec.konsAfter = 'CLEAN';
               konsVerifiedClean = true;
               console.log('  [Konsumsi] Sekarang 0 error (CLEAN) -> lanjut.');
