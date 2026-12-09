@@ -6,7 +6,8 @@
   "scripts": {
     "test": "node --test tests/*.test.js",
     "bot:dry": "node bot/spdt-bot.js --mode=dry-run",
-    "bot:fix": "node bot/spdt-bot.js --mode=auto-fix"
+    "bot:fix": "node bot/spdt-bot.js --mode=auto-fix",
+    "bot:check": "node bot/validate-only.js"
   },
   "devDependencies": {
     "exceljs": "^4.4.0",
