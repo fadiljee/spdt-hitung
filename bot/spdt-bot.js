@@ -555,13 +555,39 @@ async function searchAndFindSampleRow(page, sample) {
   await searchInput.waitFor({ state: 'visible', timeout: 15000 });
   await searchInput.click();
   await searchInput.fill('');
+  await sleep(150);
   await searchInput.fill(sample.namaSampel);
   await searchInput.press('Enter');
 
-  // Wait for debounced search & table reload
-  await sleep(1200);
-  await waitUntilNoSpinner(page, 20000);
-  await sleep(800);
+  // Also click search icon if present inside the same container
+  await page.evaluate(() => {
+    const inp = document.querySelector('input[data-spdt-bot-search="1"]');
+    const icon = inp?.parentElement?.querySelector('.pi-search, svg, button');
+    if (icon && typeof icon.click === 'function') icon.click();
+  });
+
+  // Poll patiently up to 12s until table shows the target name OR explicitly shows 0 items
+  const deadline = Date.now() + 12000;
+  const targetUpper = sample.namaSampel.toUpperCase();
+  while (Date.now() < deadline) {
+    await sleep(500);
+    const state = await page.evaluate((nameUpper) => {
+      const spinners = document.querySelectorAll('.p-progressspinner, .p-datatable-loading-overlay, .pi-spinner, [aria-busy="true"]');
+      const busy = Array.from(spinners).some((el) => el.offsetParent !== null);
+      if (busy) return 'BUSY';
+      const rows = Array.from(document.querySelectorAll('tbody tr')).filter((tr) => tr.offsetParent !== null);
+      const joined = rows.map((r) => (r.textContent || '').toUpperCase()).join('\n');
+      if (joined.includes(nameUpper)) return 'FOUND';
+      const bodyTxt = (document.body.textContent || '').toUpperCase();
+      if (bodyTxt.includes('MENAMPILKAN 0') || joined.includes('TIDAK ADA DATA') || joined.includes('NO DATA')) {
+        return 'EMPTY';
+      }
+      return 'WAIT';
+    }, targetUpper);
+
+    if (state === 'FOUND' || state === 'EMPTY') break;
+  }
+  await sleep(300);
 
   return page.evaluate((target) => {
     // Map column indices dynamically from <thead> so empty status cells never shift indices
@@ -576,7 +602,7 @@ async function searchAndFindSampleRow(page, sample) {
     const idxOpKons = headers.findIndex((h) => h.includes('OPERATOR ENTRI KONSUMSI'));
 
     const rows = Array.from(document.querySelectorAll('tbody tr')).filter((tr) => tr.offsetParent !== null);
-    const matches = [];
+    const allNameMatches = [];
     const targetName = target.namaSampel.toUpperCase();
     const targetDok = (target.dokumen || '').toUpperCase();
     const targetOp = (target.pengentri || '').trim().toUpperCase();
@@ -594,13 +620,13 @@ async function searchAndFindSampleRow(page, sample) {
       const opKons = cellTxt(idxOpKons >= 0 ? idxOpKons : 11);
 
       if (!nama.includes(targetName)) continue;
-      if (targetDok && kues && kues !== targetDok) continue;
 
+      const dokMatch = !targetDok || !kues || kues === targetDok;
       const opMatch = Boolean(
         targetOp && (opProd.toUpperCase().includes(targetOp) || opKons.toUpperCase().includes(targetOp)),
       );
 
-      matches.push({
+      allNameMatches.push({
         rowIndex: i,
         nama,
         kues,
@@ -608,16 +634,24 @@ async function searchAndFindSampleRow(page, sample) {
         opProd,
         konsStatus,
         opKons,
+        dokMatch,
         opMatch,
       });
     }
 
-    // If multiple rows share the same name & dokumen, prefer the one matching Pengentri (e.g. Adinda)
-    if (matches.length > 1) {
-      const opFiltered = matches.filter((m) => m.opMatch);
-      if (opFiltered.length === 1) return opFiltered;
-    }
-    return matches;
+    if (allNameMatches.length <= 1) return allNameMatches;
+
+    // Narrow down by dokumen + operator if multiple rows share the same name
+    const byBoth = allNameMatches.filter((m) => m.dokMatch && m.opMatch);
+    if (byBoth.length === 1) return byBoth;
+
+    const byDok = allNameMatches.filter((m) => m.dokMatch);
+    if (byDok.length === 1) return byDok;
+
+    const byOp = allNameMatches.filter((m) => m.opMatch);
+    if (byOp.length === 1) return byOp;
+
+    return byDok.length > 0 ? byDok : allNameMatches;
   }, sample);
 }
 
@@ -808,6 +842,8 @@ async function main() {
       rec.fixesApplied = fixLogs.join(' | ');
       rec.remainingErrors = remLogs.join(' | ');
       rec.note = opts.mode === 'dry-run' ? 'Dry-run (belum disimpan)' : 'Selesai diproses';
+      if (rec.fixesApplied) console.log(`  Perbaikan: ${rec.fixesApplied}`);
+      if (rec.remainingErrors) console.log(`  Sisa/Skip: ${rec.remainingErrors}`);
     } catch (err) {
       rec.note = `Error bot: ${err.message}`;
       console.error(`  -> ${rec.note}`);
