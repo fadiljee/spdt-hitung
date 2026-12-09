@@ -571,7 +571,17 @@ async function searchAndFindSampleRow(page, sample) {
   await searchInput.waitFor({ state: 'visible', timeout: 15000 });
   await searchInput.click();
   await searchInput.fill('');
-  await sleep(150);
+  await sleep(250);
+
+  // Listen for the backend XHR/fetch triggered by searching
+  const searchRespPromise = page.waitForResponse(
+    (res) => {
+      const type = res.request().resourceType();
+      return (type === 'xhr' || type === 'fetch') && res.status() < 500;
+    },
+    { timeout: 15000 },
+  ).catch(() => null);
+
   await searchInput.fill(sample.namaSampel);
   await searchInput.press('Enter');
 
@@ -582,11 +592,16 @@ async function searchAndFindSampleRow(page, sample) {
     if (icon && typeof icon.click === 'function') icon.click();
   });
 
-  // Poll patiently up to 12s until table shows the target name OR explicitly shows 0 items
-  const deadline = Date.now() + 12000;
+  // Wait for the server response first, then give Vue time to render tbody
+  await searchRespPromise;
+  await waitUntilNoSpinner(page, 15000);
+  await sleep(1000);
+
+  // Poll up to 10s for target name; do not accept EMPTY until at least 3s have elapsed
+  const startedAt = Date.now();
+  const deadline = startedAt + 10000;
   const targetUpper = sample.namaSampel.toUpperCase();
   while (Date.now() < deadline) {
-    await sleep(500);
     const state = await page.evaluate((nameUpper) => {
       const spinners = document.querySelectorAll('.p-progressspinner, .p-datatable-loading-overlay, .pi-spinner, [aria-busy="true"]');
       const busy = Array.from(spinners).some((el) => el.offsetParent !== null);
@@ -601,7 +616,9 @@ async function searchAndFindSampleRow(page, sample) {
       return 'WAIT';
     }, targetUpper);
 
-    if (state === 'FOUND' || state === 'EMPTY') break;
+    if (state === 'FOUND') break;
+    if (state === 'EMPTY' && Date.now() - startedAt >= 3000) break;
+    await sleep(500);
   }
   await sleep(300);
 
