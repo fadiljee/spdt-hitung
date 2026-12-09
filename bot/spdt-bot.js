@@ -11,9 +11,12 @@ function parseArgs(argv) {
     cdp: 'http://127.0.0.1:9222',
     limit: 0,
     only: 'all', // 'all' | 'produksi' | 'konsumsi'
-    reloadEvery: 4,
+    reloadEvery: 8,
     maxPasses: 2,
     konsTimeout: 60000, // 60s patient wait for slow Konsumsi rendering
+    provinsi: 'KEPULAUAN BANGKA BELITUNG',
+    kabkota: 'BANGKA BARAT',
+    kuesioner: '[08] K',
   };
   for (const arg of argv.slice(2)) {
     if (arg.startsWith('--file=')) opts.file = arg.slice(7);
@@ -459,33 +462,106 @@ async function clickSaveWithValidation(page, timeoutMs = 45000) {
   return true;
 }
 
-async function goToEntriData(page, listUrl) {
-  if (listUrl && !page.url().includes('/entri')) {
-    await page.goto(listUrl, { waitUntil: 'domcontentloaded' });
-  } else {
-    await page.evaluate(() => {
-      const link = Array.from(document.querySelectorAll('a, button, span')).find((el) =>
-        /^entri data$/i.test((el.textContent || '').trim()),
-      );
-      if (link) link.click();
+async function selectPrimeVueDropdownByLabel(page, labelText, optionMatch) {
+  const alreadySet = await page.evaluate(({ lbl, opt }) => {
+    const labels = Array.from(document.querySelectorAll('label, span, div, p')).filter((el) => {
+      if (el.children.length > 0 || el.offsetParent === null) return false;
+      return (el.textContent || '').trim().toUpperCase() === lbl.toUpperCase();
     });
+    for (const labelEl of labels) {
+      let box = labelEl.parentElement;
+      for (let d = 0; d < 3 && box; d += 1) {
+        const trigger = box.querySelector('[role="combobox"], .p-select, .p-dropdown');
+        if (trigger) {
+          const cur = (trigger.textContent || '').toUpperCase();
+          if (cur.includes(opt.toUpperCase())) return 'SET';
+          trigger.click();
+          return 'OPENED';
+        }
+        box = box.parentElement;
+      }
+    }
+    return 'NOT_FOUND';
+  }, { lbl: labelText, opt: optionMatch });
+
+  if (alreadySet !== 'OPENED') return alreadySet === 'SET';
+
+  await sleep(500);
+  const picked = await page.evaluate((opt) => {
+    const items = Array.from(document.querySelectorAll('[role="option"], .p-select-option, .p-dropdown-item'));
+    const match = items.find((el) => el.offsetParent !== null && (el.textContent || '').toUpperCase().includes(opt.toUpperCase()));
+    if (match) {
+      match.click();
+      return true;
+    }
+    return false;
+  }, optionMatch);
+
+  await sleep(700);
+  await waitUntilNoSpinner(page, 15000);
+  return picked;
+}
+
+async function ensureFiltersSelected(page, opts) {
+  await selectPrimeVueDropdownByLabel(page, 'Provinsi', opts.provinsi);
+  await selectPrimeVueDropdownByLabel(page, 'Kabupaten/Kota', opts.kabkota);
+  await selectPrimeVueDropdownByLabel(page, 'Jenis Kuesioner', opts.kuesioner);
+}
+
+async function goToEntriData(page, listUrl, opts) {
+  const onSamplePage = /\/sample(\?|$|#)/i.test(page.url());
+  if (!onSamplePage) {
+    if (listUrl && /\/sample/i.test(listUrl)) {
+      await page.goto(listUrl, { waitUntil: 'domcontentloaded' });
+    } else {
+      await page.evaluate(() => {
+        const link = Array.from(document.querySelectorAll('a, button, span')).find((el) =>
+          /^entri data$/i.test((el.textContent || '').trim()),
+        );
+        if (link) link.click();
+      });
+    }
+    await waitUntilNoSpinner(page, 20000);
+    await sleep(800);
   }
-  await waitUntilNoSpinner(page, 20000);
-  await sleep(800);
+  await ensureFiltersSelected(page, opts);
 }
 
 async function searchAndFindSampleRow(page, sample) {
-  const searchInput = page.locator('input[type="text"]').last();
+  // Locate the "Cari" input inside Pencarian card specifically
+  const focused = await page.evaluate(() => {
+    const labels = Array.from(document.querySelectorAll('label, span, div, p')).filter((el) => {
+      if (el.children.length > 0 || el.offsetParent === null) return false;
+      return (el.textContent || '').trim().toUpperCase() === 'CARI';
+    });
+    for (const labelEl of labels) {
+      let box = labelEl.parentElement;
+      for (let d = 0; d < 3 && box; d += 1) {
+        const inp = box.querySelector('input');
+        if (inp) {
+          inp.setAttribute('data-spdt-bot-search', '1');
+          return true;
+        }
+        box = box.parentElement;
+      }
+    }
+    return false;
+  });
+
+  const searchInput = focused
+    ? page.locator('input[data-spdt-bot-search="1"]').first()
+    : page.locator('input[type="text"]').last();
+
   await searchInput.waitFor({ state: 'visible', timeout: 15000 });
   await searchInput.click();
   await searchInput.fill('');
   await searchInput.fill(sample.namaSampel);
   await searchInput.press('Enter');
 
-  // Wait for table to update & finish loading
-  await sleep(900);
+  // Wait for debounced search & table reload
+  await sleep(1200);
   await waitUntilNoSpinner(page, 20000);
-  await sleep(700);
+  await sleep(800);
 
   return page.evaluate((target) => {
     // Map column indices dynamically from <thead> so empty status cells never shift indices
@@ -607,12 +683,13 @@ async function main() {
     };
 
     try {
-      await goToEntriData(page, listUrl);
+      await goToEntriData(page, listUrl, opts);
       if (i > 0 && i % opts.reloadEvery === 0) {
         console.log('  [RAM] Refresh halaman Entri Data...');
         await page.reload({ waitUntil: 'domcontentloaded' });
         await waitUntilNoSpinner(page, 20000);
         await sleep(1000);
+        await ensureFiltersSelected(page, opts);
       }
 
       const matches = await searchAndFindSampleRow(page, sample);
@@ -686,7 +763,7 @@ async function main() {
         } else {
           remLogs.push(`Prod sisa ${errInfo.badgeCount ?? '?'} error`);
         }
-        await goToEntriData(page, listUrl);
+        await goToEntriData(page, listUrl, opts);
       }
 
       // 2. Handle Konsumsi if ERROR (with patient wait for slow PrimeVue rendering)
