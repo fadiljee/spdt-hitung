@@ -9,6 +9,7 @@ function parseArgs(argv) {
   const opts = {
     file: 'Data/NOPAN.xlsx',
     cdp: 'http://127.0.0.1:9222',
+    fast: false, // --fast: read status directly from /sample table without opening documents
     limit: 0,
     startRow: 1,
     reloadEvery: 6,
@@ -19,7 +20,8 @@ function parseArgs(argv) {
     maxSearchRetries: 6,
   };
   for (const arg of argv.slice(2)) {
-    if (arg.startsWith('--file=')) opts.file = arg.slice(7);
+    if (arg === '--fast') opts.fast = true;
+    else if (arg.startsWith('--file=')) opts.file = arg.slice(7);
     else if (arg.startsWith('--cdp=')) opts.cdp = arg.slice(6);
     else if (arg.startsWith('--limit=')) opts.limit = Number(arg.slice(8)) || 0;
     else if (arg.startsWith('--start=')) opts.startRow = Number(arg.slice(8)) || 1;
@@ -427,7 +429,9 @@ async function findSampleRowRelentlessly(page, sampleUrl, sample, opts) {
     );
     const idxNama = headers.findIndex((h) => h.includes('NAMA KRT'));
     const idxKues = headers.findIndex((h) => h.includes('JENIS KUESIONER'));
+    const idxStatProd = headers.findIndex((h) => h.includes('STATUS PRODUKSI'));
     const idxOpProd = headers.findIndex((h) => h.includes('OPERATOR ENTRI PRODUKSI'));
+    const idxStatKons = headers.findIndex((h) => h.includes('STATUS KONSUMSI'));
     const idxOpKons = headers.findIndex((h) => h.includes('OPERATOR ENTRI KONSUMSI'));
 
     const rows = Array.from(document.querySelectorAll('tbody tr')).filter((tr) => tr.offsetParent !== null);
@@ -441,7 +445,9 @@ async function findSampleRowRelentlessly(page, sampleUrl, sample, opts) {
       const txt = (idx) => (idx >= 0 && cells[idx] ? (cells[idx].textContent || '').replace(/\s+/g, ' ').trim() : '');
       const nama = txt(idxNama >= 0 ? idxNama : 4).toUpperCase();
       const kues = txt(idxKues >= 0 ? idxKues : 7).toUpperCase();
+      const prodStatus = txt(idxStatProd >= 0 ? idxStatProd : 8).toUpperCase() || 'KOSONG';
       const opProd = txt(idxOpProd >= 0 ? idxOpProd : 9).toUpperCase();
+      const konsStatus = txt(idxStatKons >= 0 ? idxStatKons : 10).toUpperCase() || 'KOSONG';
       const opKons = txt(idxOpKons >= 0 ? idxOpKons : 11).toUpperCase();
 
       if (!nama.includes(targetName)) continue;
@@ -451,7 +457,7 @@ async function findSampleRowRelentlessly(page, sampleUrl, sample, opts) {
 
       // Score best match: exact name + operator + dokumen
       const score = (exactName ? 10 : 0) + (opMatch ? 5 : 0) + (dokMatch ? 3 : 0);
-      candidates.push({ rowIndex: i, nama, kues, opProd, opKons, score, exactName, opMatch, dokMatch });
+      candidates.push({ rowIndex: i, nama, kues, prodStatus, opProd, konsStatus, opKons, score, exactName, opMatch, dokMatch });
     }
 
     if (candidates.length === 0) return null;
@@ -532,7 +538,7 @@ async function main() {
   }
 
   console.log(`File: ${opts.file}`);
-  console.log(`Mode: VALIDATE-ONLY (hanya Simpan validasi, tidak mengubah angka)`);
+  console.log(`Mode: ${opts.fast ? 'CEK STATUS CEPAT (tanpa buka dokumen / tanpa Simpan)' : 'VALIDATE-ONLY (hanya Simpan validasi, tidak mengubah angka)'}`);
   console.log(`Total sampel: ${samples.length} | Sudah dicek di sheet "${RESULT_SHEET_NAME}": ${doneRowNumbers.size} | Antrean sekarang: ${queue.length}`);
 
   if (queue.length === 0) {
@@ -577,12 +583,12 @@ async function main() {
     };
 
     try {
-      if (i > 0 && i % opts.reloadEvery === 0) {
+      if (!opts.fast && i > 0 && i % opts.reloadEvery === 0) {
         console.log('  [RAM] Refresh halaman /sample...');
         await goToSamplePage(page, sampleUrl, opts, { forceReload: true });
       }
 
-      // 1. Find & validate PRODUKSI
+      // 1. Find sample row on /sample
       const matchProd = await findSampleRowRelentlessly(page, sampleUrl, sample, opts);
       if (!matchProd) {
         rec.prodStatus = 'TIDAK DITEMUKAN';
@@ -590,6 +596,20 @@ async function main() {
         rec.kesimpulan = 'TIDAK DITEMUKAN';
         console.log('  -> Tetap tidak ditemukan setelah semua percobaan.');
         await upsertResultToNewSheet(opts.file, rec);
+        continue;
+      }
+
+      if (opts.fast) {
+        // Fast mode: read statuses directly from /sample table without opening heavy documents
+        rec.prodStatus = matchProd.prodStatus;
+        rec.prodErrorDetail = matchProd.opProd ? `Op: ${matchProd.opProd}` : '';
+        rec.konsStatus = matchProd.konsStatus;
+        rec.konsErrorDetail = matchProd.opKons ? `Op: ${matchProd.opKons}` : '';
+        rec.kesimpulan = (rec.prodStatus === 'CLEAN' && rec.konsStatus === 'CLEAN')
+          ? 'CLEAN'
+          : (rec.prodStatus === 'ERROR' || rec.konsStatus === 'ERROR' ? 'ADA ERROR' : 'BELUM CLEAN');
+        await upsertResultToNewSheet(opts.file, rec);
+        console.log(`  [Cepat] Prod: ${rec.prodStatus} | Kons: ${rec.konsStatus} -> ${rec.kesimpulan}`);
         continue;
       }
 
