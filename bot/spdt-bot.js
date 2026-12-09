@@ -541,22 +541,14 @@ async function ensureFiltersSelected(page, opts) {
   await closeAnyOpenOverlay(page);
 }
 
-async function goToEntriData(page, listUrl, opts) {
+async function goToEntriData(page, sampleUrl, opts) {
   const onSamplePage = /\/sample(\?|$|#)/i.test(page.url());
   if (!onSamplePage) {
-    if (listUrl && /\/sample/i.test(listUrl)) {
-      await page.goto(listUrl, { waitUntil: 'domcontentloaded' });
-    } else {
-      await page.evaluate(() => {
-        const link = Array.from(document.querySelectorAll('a, button, span')).find((el) =>
-          /^entri data$/i.test((el.textContent || '').trim()),
-        );
-        if (link) link.click();
-      });
-    }
-    await waitUntilNoSpinner(page, 20000);
-    await sleep(800);
+    await page.goto(sampleUrl, { waitUntil: 'domcontentloaded' });
   }
+  await page.locator('#sample-index-search').waitFor({ state: 'visible', timeout: 30000 });
+  await waitUntilNoSpinner(page, 20000);
+  await sleep(600);
   await ensureFiltersSelected(page, opts);
 }
 
@@ -726,7 +718,7 @@ async function main() {
   }
 
   console.log(`Terhubung ke tab: ${page.url()}`);
-  const listUrl = page.url();
+  const listUrl = new URL('/sample', page.url()).href;
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const reportPath = `bot/output/hasil-validasi-${timestamp}.csv`;
   const latestPath = 'bot/output/latest.csv';
