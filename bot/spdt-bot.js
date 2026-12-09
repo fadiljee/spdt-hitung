@@ -842,8 +842,19 @@ async function main() {
 
       // 2. ALWAYS open Konsumsi (do not trust outer status), validate & fix if errors appear
       if (opts.only === 'all' || opts.only === 'konsumsi') {
-        const reMatches = await searchAndFindSampleRow(page, sample);
-        if (reMatches.length === 1) {
+        await goToEntriData(page, listUrl, opts);
+        let reMatches = await searchAndFindSampleRow(page, sample);
+        if (reMatches.length === 0) {
+          console.log('  [Konsumsi] Baris belum muncul, mencoba cari ulang...');
+          await sleep(1500);
+          reMatches = await searchAndFindSampleRow(page, sample);
+        }
+
+        if (reMatches.length !== 1) {
+          const msg = `Konsumsi dilewati (${reMatches.length} baris cocok saat cari ulang)`;
+          console.log(`  [Konsumsi] ${msg}`);
+          remLogs.push(msg);
+        } else {
           console.log('  [Konsumsi] Membuka dokumen (menunggu render PrimeVue)...');
           await page.locator('tbody tr').nth(reMatches[0].rowIndex).locator('button').nth(1).click();
           await waitForDocumentTabs(page, opts.konsTimeout);
