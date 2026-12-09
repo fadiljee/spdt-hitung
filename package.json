@@ -8,7 +8,8 @@
     "bot:dry": "node bot/spdt-bot.js --mode=dry-run",
     "bot:fix": "node bot/spdt-bot.js --mode=auto-fix",
     "bot:check": "node bot/validate-only.js",
-    "bot:status": "node bot/validate-only.js --fast"
+    "bot:status": "node bot/validate-only.js --fast",
+    "bot:scrape": "node bot/scrape-status.js"
   },
   "devDependencies": {
     "exceljs": "^4.4.0",
