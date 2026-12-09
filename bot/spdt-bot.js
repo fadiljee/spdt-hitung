@@ -418,6 +418,200 @@ async function readErrorCountAndCodes(page) {
   });
 }
 
+/**
+ * Opens the bottom-left "Daftar Error" popup (if not open), reads all error rows
+ * ({ kode, rincian, pesan, perlakuan }), then closes the popup.
+ */
+async function readDaftarErrorRows(page) {
+  const alreadyOpen = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('div, span, h2, h3')).some(
+      (el) => el.offsetParent !== null && /Daftar Error/i.test((el.textContent || '').trim()),
+    ),
+  );
+
+  if (!alreadyOpen) {
+    await page.evaluate(() => {
+      const badge = document.querySelector('.p-badge-danger, .p-overlaybadge .p-badge, button .p-badge');
+      const btn = badge ? badge.closest('button') : null;
+      if (btn) btn.click();
+    });
+    await sleep(700);
+  }
+
+  const rows = await page.evaluate(() => {
+    const dialogs = Array.from(document.querySelectorAll('.p-dialog, .p-popover, [role="dialog"], div'))
+      .filter((el) => el.offsetParent !== null && /Daftar Error/i.test(el.textContent || ''));
+    const dlg = dialogs[dialogs.length - 1];
+    if (!dlg) return [];
+
+    const out = [];
+    dlg.querySelectorAll('tbody tr').forEach((tr) => {
+      const tds = Array.from(tr.children).map((td) => (td.textContent || '').replace(/\s+/g, ' ').trim());
+      if (tds.length >= 4) {
+        out.push({
+          kode: tds[0],
+          rincian: tds[1],
+          idBaris: tds[2],
+          pesan: tds[3],
+          perlakuan: tds[4] || '',
+        });
+      }
+    });
+    return out;
+  });
+
+  // Close Daftar Error popup so it doesn't intercept clicks
+  await page.evaluate(() => {
+    const dialogs = Array.from(document.querySelectorAll('.p-dialog, .p-popover, [role="dialog"], div'))
+      .filter((el) => el.offsetParent !== null && /Daftar Error/i.test(el.textContent || ''));
+    const dlg = dialogs[dialogs.length - 1];
+    const closeBtn = dlg?.querySelector('button[aria-label="Close"], .p-dialog-close-button, button:has(.pi-times)');
+    if (closeBtn) closeBtn.click();
+  });
+  await sleep(300);
+  return rows;
+}
+
+/**
+ * Adds a Pajak/PBB Lahan commodity in Blok IV (Produksi), sets Satuan = Tahun,
+ * and fills all remaining enabled numeric inputs in that row with 1.
+ */
+async function addPajakPbbInBlokIV(page, preferredCodes = ['3207003', '3207004', 'Pajak', 'PBB']) {
+  const openedIV = await clickTabByText(page, /^Blok IV$/i);
+  if (!openedIV) {
+    return { added: false, reason: 'Tab Blok IV tidak ditemukan' };
+  }
+  await waitUntilNoSpinner(page, 20000);
+  await sleep(1000);
+
+  // Check if a Pajak/PBB row is already present with missing values, or an empty row exists
+  const findEmptyOrPajakRow = () => page.evaluate((codes) => {
+    const trs = Array.from(document.querySelectorAll('tr')).filter((tr) => tr.offsetParent !== null);
+    for (let i = trs.length - 1; i >= 0; i -= 1) {
+      const tr = trs[i];
+      const selects = tr.querySelectorAll('.p-select, .p-dropdown, [role="combobox"]');
+      const inputs = tr.querySelectorAll('input.p-inputnumber-input:not(:disabled), input[role="spinbutton"]:not(:disabled)');
+      if (selects.length === 0 || inputs.length === 0) continue;
+      const txt = (selects[0].textContent || '').trim().toUpperCase();
+      if (!txt || txt.includes('PILIH') || codes.some((c) => txt.includes(c.toUpperCase()))) {
+        tr.setAttribute('data-spdt-pajak-row', '1');
+        return { found: true, alreadySelected: codes.some((c) => txt.includes(c.toUpperCase())) };
+      }
+    }
+    return { found: false, alreadySelected: false };
+  }, preferredCodes);
+
+  let rowInfo = await findEmptyOrPajakRow();
+
+  if (!rowInfo.found) {
+    // Click an "Add / Tambah / +" button in Blok IV (prefer one near Pajak/Lainnya section)
+    const clickedAdd = await page.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('button')).filter((b) => {
+        if (b.offsetParent === null || b.disabled) return false;
+        const txt = (b.textContent || '').trim();
+        const html = b.innerHTML || '';
+        return /tambah/i.test(txt) || txt === '+' || html.includes('pi-plus');
+      });
+      if (btns.length === 0) return false;
+      // Prefer a button whose nearby text mentions PAJAK / PBB / LAINNYA
+      const pajakBtn = btns.find((b) => {
+        const ctx = (b.closest('tr, section, div')?.textContent || '').toUpperCase();
+        return ctx.includes('PAJAK') || ctx.includes('PBB') || ctx.includes('PENGELUARAN LAIN');
+      });
+      (pajakBtn || btns[btns.length - 1]).click();
+      return true;
+    });
+
+    if (!clickedAdd) {
+      return { added: false, reason: 'Tombol Tambah komoditas di Blok IV tidak ditemukan' };
+    }
+    await sleep(900);
+    await waitUntilNoSpinner(page, 15000);
+    rowInfo = await findEmptyOrPajakRow();
+  }
+
+  if (!rowInfo.found) {
+    return { added: false, reason: 'Baris baru di Blok IV tidak muncul setelah klik Tambah' };
+  }
+
+  const targetRow = page.locator('tr[data-spdt-pajak-row="1"]').last();
+  const selects = targetRow.locator('.p-select, .p-dropdown, [role="combobox"]');
+  const selectCount = await selects.count();
+
+  // Helper to pick an option from a PrimeVue Select (supporting filter box if present)
+  async function pickSelectOption(selectLoc, candidates) {
+    await closeAnyOpenOverlay(page);
+    await selectLoc.scrollIntoViewIfNeeded();
+    await selectLoc.click();
+    await sleep(450);
+
+    const filterInput = page.locator('.p-select-overlay:visible input.p-select-filter, .p-dropdown-panel:visible input.p-dropdown-filter').first();
+    const hasFilter = (await filterInput.count()) > 0;
+
+    for (const cand of candidates) {
+      if (hasFilter) {
+        await filterInput.fill('');
+        await filterInput.fill(cand);
+        await sleep(450);
+      }
+      const opt = page.locator('.p-select-overlay:visible [role="option"], .p-dropdown-panel:visible [role="option"]')
+        .filter({ hasText: new RegExp(cand, 'i') })
+        .first();
+      if ((await opt.count()) > 0) {
+        await opt.click();
+        await sleep(500);
+        await closeAnyOpenOverlay(page);
+        return cand;
+      }
+    }
+    await closeAnyOpenOverlay(page);
+    return null;
+  }
+
+  let pickedKomoditas = null;
+  if (!rowInfo.alreadySelected && selectCount >= 1) {
+    pickedKomoditas = await pickSelectOption(selects.nth(0), preferredCodes);
+    if (!pickedKomoditas) {
+      return { added: false, reason: `Komoditas Pajak/PBB (${preferredCodes.join('/')}) tidak ditemukan di dropdown Blok IV` };
+    }
+    await sleep(500);
+  }
+
+  // Pick Satuan / Jenis = Tahun on 2nd select (if present)
+  let pickedSatuan = null;
+  if (selectCount >= 2) {
+    pickedSatuan = await pickSelectOption(selects.nth(1), ['Tahun']);
+  }
+
+  // Fill all enabled numeric inputs in that row with 1
+  const filledCount = await page.evaluate(async () => {
+    const row = document.querySelector('tr[data-spdt-pajak-row="1"]');
+    if (!row) return 0;
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    const sleepIn = (ms) => new Promise((r) => setTimeout(r, ms));
+    const inputs = Array.from(row.querySelectorAll('input.p-inputnumber-input:not(:disabled), input[role="spinbutton"]:not(:disabled)'));
+    let count = 0;
+    for (const el of inputs) {
+      el.focus();
+      nativeSetter.call(el, '1');
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: '1' }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.blur();
+      count += 1;
+      await sleepIn(80);
+    }
+    row.removeAttribute('data-spdt-pajak-row');
+    return count;
+  });
+
+  return {
+    added: true,
+    komoditas: pickedKomoditas || preferredCodes[0],
+    satuan: pickedSatuan || 'default',
+    filledInputs: filledCount,
+  };
+}
+
 async function clickTabByText(page, regex) {
   const clicked = await page.evaluate((pattern) => {
     const re = new RegExp(pattern, 'i');
@@ -795,8 +989,11 @@ async function main() {
 
       const fixLogs = [];
       const remLogs = [];
+      let prodVerifiedClean = false;
+      let konsVerifiedClean = false;
+      let mustStop = false;
 
-      // 1. ALWAYS open Produksi (do not trust outer status), validate & fix if errors appear
+      // 1. ALWAYS open Produksi (do not trust outer status), validate & fix until CLEAN or STOP
       if (opts.only === 'all' || opts.only === 'produksi') {
         console.log('  [Produksi] Membuka dokumen...');
         await page.locator('tbody tr').nth(m.rowIndex).locator('button').nth(0).click();
@@ -812,8 +1009,16 @@ async function main() {
 
         if (errInfo.badgeCount === 0) {
           rec.prodAfter = 'CLEAN';
+          prodVerifiedClean = true;
           console.log('  [Produksi] 0 error -> lanjut.');
         } else {
+          // Read Daftar Error details to check for Pajak/PBB (Kode 062 / 078)
+          const daftarErrors = await readDaftarErrorRows(page);
+          const pajakErr = daftarErrors.find((e) =>
+            e.kode === '062' || e.kode === '078' || /pajak|pbb|3207003|3207004/i.test(`${e.pesan} ${e.perlakuan}`),
+          );
+
+          // 1a. Fix Blok III Kode 067 if present
           const openedTab = (await clickTabByText(page, /^Blok III(\s*A)?$/))
             || (await clickTabByText(page, /Blok III/));
           if (openedTab) {
@@ -836,19 +1041,49 @@ async function main() {
               }
             }
           }
+
+          // 1b. Fix Pajak/PBB error by adding Pajak/PBB Lahan in Blok IV (satuan Tahun, numeric = 1)
+          errInfo = await readErrorCountAndCodes(page);
+          if (errInfo.badgeCount !== 0 && pajakErr && opts.mode === 'auto-fix') {
+            const codeMatch = `${pajakErr.pesan} ${pajakErr.perlakuan}`.match(/\b(320700[34])\b/);
+            const preferred = codeMatch
+              ? [codeMatch[1], '3207003', '3207004', 'Pajak', 'PBB']
+              : ['3207003', '3207004', 'Pajak', 'PBB'];
+            console.log(`  [Produksi] Terdeteksi error Pajak/PBB (Kode ${pajakErr.kode}). Menambahkan komoditas di Blok IV...`);
+            const pajakRes = await addPajakPbbInBlokIV(page, preferred);
+            if (pajakRes.added) {
+              fixLogs.push(`Prod Blok IV: tambah Pajak/PBB (${pajakRes.komoditas}, ${pajakRes.satuan}, ${pajakRes.filledInputs} kolom=1)`);
+              console.log(`  [Produksi] Blok IV Pajak/PBB ditambahkan (${pajakRes.komoditas}, satuan=${pajakRes.satuan}, ${pajakRes.filledInputs} kolom diisi 1).`);
+              await clickSaveWithValidation(page, 45000);
+            } else {
+              console.log(`  [Produksi] Gagal tambah Pajak/PBB Blok IV: ${pajakRes.reason}`);
+              remLogs.push(`Blok IV Pajak gagal: ${pajakRes.reason}`);
+            }
+          }
+
           errInfo = await readErrorCountAndCodes(page);
           if (errInfo.badgeCount === 0) {
             rec.prodAfter = 'CLEAN';
+            prodVerifiedClean = true;
+            console.log('  [Produksi] Sekarang 0 error (CLEAN) -> lanjut.');
           } else {
             rec.prodAfter = 'ERROR';
-            remLogs.push(`Prod sisa ${errInfo.badgeCount ?? '?'} error`);
+            const remErrs = await readDaftarErrorRows(page);
+            const summaryErrs = remErrs.slice(0, 5).map((e) => `${e.kode}: ${e.pesan}`).join('; ');
+            remLogs.push(`Prod sisa ${errInfo.badgeCount ?? '?'} error${summaryErrs ? ` [${summaryErrs}]` : ''}`);
+            if (opts.mode === 'auto-fix') {
+              mustStop = true;
+            }
           }
         }
-        await goToEntriData(page, listUrl, opts);
+
+        if (!mustStop) {
+          await goToEntriData(page, listUrl, opts);
+        }
       }
 
-      // 2. ALWAYS open Konsumsi (do not trust outer status), validate & fix if errors appear
-      if (opts.only === 'all' || opts.only === 'konsumsi') {
+      // 2. ALWAYS open Konsumsi (if Produksi is clean), validate & fix until CLEAN or STOP
+      if (!mustStop && (opts.only === 'all' || opts.only === 'konsumsi')) {
         await goToEntriData(page, listUrl, opts);
         let reMatches = await searchAndFindSampleRow(page, sample);
         if (reMatches.length === 0) {
@@ -858,9 +1093,10 @@ async function main() {
         }
 
         if (reMatches.length !== 1) {
-          const msg = `Konsumsi dilewati (${reMatches.length} baris cocok saat cari ulang)`;
+          const msg = `Konsumsi tidak ditemukan (${reMatches.length} baris cocok saat cari ulang)`;
           console.log(`  [Konsumsi] ${msg}`);
           remLogs.push(msg);
+          if (opts.mode === 'auto-fix') mustStop = true;
         } else {
           console.log('  [Konsumsi] Membuka dokumen (menunggu render PrimeVue)...');
           await page.locator('tbody tr').nth(reMatches[0].rowIndex).locator('button').nth(1).click();
@@ -876,6 +1112,7 @@ async function main() {
 
           if (errInfo.badgeCount === 0) {
             rec.konsAfter = 'CLEAN';
+            konsVerifiedClean = true;
             console.log('  [Konsumsi] 0 error -> lanjut.');
           } else {
             const openedV = await clickTabByText(page, /^Blok V$/);
@@ -905,9 +1142,16 @@ async function main() {
             errInfo = await readErrorCountAndCodes(page);
             if (errInfo.badgeCount === 0) {
               rec.konsAfter = 'CLEAN';
+              konsVerifiedClean = true;
+              console.log('  [Konsumsi] Sekarang 0 error (CLEAN) -> lanjut.');
             } else {
               rec.konsAfter = 'ERROR';
-              remLogs.push(`Kons sisa ${errInfo.badgeCount ?? '?'} error`);
+              const remErrs = await readDaftarErrorRows(page);
+              const summaryErrs = remErrs.slice(0, 5).map((e) => `${e.kode}: ${e.pesan}`).join('; ');
+              remLogs.push(`Kons sisa ${errInfo.badgeCount ?? '?'} error${summaryErrs ? ` [${summaryErrs}]` : ''}`);
+              if (opts.mode === 'auto-fix') {
+                mustStop = true;
+              }
             }
           }
         }
@@ -915,18 +1159,27 @@ async function main() {
 
       rec.fixesApplied = fixLogs.join(' | ');
       rec.remainingErrors = remLogs.join(' | ');
-      rec.note = opts.mode === 'dry-run' ? 'Dry-run (belum disimpan)' : 'Selesai diproses';
+      rec.note = mustStop
+        ? 'BERHENTI: masih ada error (belum clean)'
+        : (opts.mode === 'dry-run' ? 'Dry-run (belum disimpan)' : 'CLEAN terverifikasi');
       if (rec.fixesApplied) console.log(`  Perbaikan: ${rec.fixesApplied}`);
       if (rec.remainingErrors) console.log(`  Sisa/Skip: ${rec.remainingErrors}`);
 
-      // Update Excel directly when verified Clean in auto-fix mode
-      if (opts.mode === 'auto-fix') {
-        const prodClean = rec.prodAfter === 'CLEAN';
-        const konsClean = rec.konsAfter === 'CLEAN';
-        if (prodClean || konsClean) {
-          await updateSampleCleanInXlsx(opts.file, sample.rowNumber, { prodClean, konsClean });
-          console.log(`  [Excel] Baris ${sample.rowNumber} diperbarui (K=${konsClean ? 'Clean' : '-'}, Sub=${prodClean ? 'Clean' : '-'})`);
-        }
+      // Only update Excel for parts genuinely verified 0 error after Save with validation
+      if (opts.mode === 'auto-fix' && (prodVerifiedClean || konsVerifiedClean)) {
+        await updateSampleCleanInXlsx(opts.file, sample.rowNumber, {
+          prodClean: prodVerifiedClean,
+          konsClean: konsVerifiedClean,
+        });
+        console.log(`  [Excel] Baris ${sample.rowNumber} diperbarui (K=${konsVerifiedClean ? 'Clean' : '-'}, Sub=${prodVerifiedClean ? 'Clean' : '-'})`);
+      }
+
+      if (mustStop) {
+        records.push(rec);
+        writeCsvReport(reportPath, records);
+        writeCsvReport(latestPath, records);
+        console.error(`\n[STOP] Sampel ${sample.namaSampel} belum CLEAN setelah validasi. Bot berhenti di halaman ini agar bisa diperiksa manual.`);
+        break;
       }
     } catch (err) {
       rec.note = `Error bot: ${err.message}`;
