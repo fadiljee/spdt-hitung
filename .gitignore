@@ -1,0 +1,5 @@
+# Respondent survey data & local bot outputs (NEVER commit to public repo)
+Data/
+bot/output/
+node_modules/
+.DS_Store
