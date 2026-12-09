@@ -462,8 +462,55 @@ async function clickSaveWithValidation(page, timeoutMs = 45000) {
   return true;
 }
 
+async function closeAnyOpenOverlay(page) {
+  const hasOverlay = await page.locator('.p-select-overlay:visible, .p-dropdown-panel:visible').count();
+  if (hasOverlay > 0) {
+    await page.keyboard.press('Escape');
+    await sleep(250);
+  }
+}
+
+async function selectPrimeVueOption(page, triggerLocator, optionText) {
+  if (await triggerLocator.count() === 0) return false;
+  const trigger = triggerLocator.first();
+  const curText = ((await trigger.textContent()) || '').trim().toUpperCase();
+  if (curText.includes(optionText.toUpperCase())) {
+    return true; // Already selected, do not open dropdown!
+  }
+
+  await closeAnyOpenOverlay(page);
+  await trigger.click();
+  await sleep(400);
+
+  const option = page.locator('.p-select-overlay:visible [role="option"], .p-dropdown-panel:visible [role="option"]')
+    .filter({ hasText: optionText })
+    .first();
+
+  try {
+    await option.waitFor({ state: 'visible', timeout: 5000 });
+    await option.click();
+    await sleep(700);
+    await waitUntilNoSpinner(page, 15000);
+    await closeAnyOpenOverlay(page);
+    return true;
+  } catch {
+    await closeAnyOpenOverlay(page);
+    return false;
+  }
+}
+
 async function selectPrimeVueDropdownByLabel(page, labelText, optionMatch) {
-  const alreadySet = await page.evaluate(({ lbl, opt }) => {
+  // Fast path for exact known SPDT IDs
+  if (labelText === 'Jenis Kuesioner') {
+    const byId = page.locator('#sample-index-kuesioner-select');
+    if (await byId.count() > 0) {
+      return selectPrimeVueOption(page, byId, optionMatch);
+    }
+  }
+
+  // Locate trigger by label text and tag it temporarily
+  const tagName = `spdt-dd-${labelText.replace(/[^a-z]/gi, '').toLowerCase()}`;
+  const found = await page.evaluate(({ lbl, tag }) => {
     const labels = Array.from(document.querySelectorAll('label, span, div, p')).filter((el) => {
       if (el.children.length > 0 || el.offsetParent === null) return false;
       return (el.textContent || '').trim().toUpperCase() === lbl.toUpperCase();
@@ -471,41 +518,27 @@ async function selectPrimeVueDropdownByLabel(page, labelText, optionMatch) {
     for (const labelEl of labels) {
       let box = labelEl.parentElement;
       for (let d = 0; d < 3 && box; d += 1) {
-        const trigger = box.querySelector('[role="combobox"], .p-select, .p-dropdown');
+        const trigger = box.querySelector('.p-select, .p-dropdown, [role="combobox"]');
         if (trigger) {
-          const cur = (trigger.textContent || '').toUpperCase();
-          if (cur.includes(opt.toUpperCase())) return 'SET';
-          trigger.click();
-          return 'OPENED';
+          trigger.setAttribute('data-spdt-dd', tag);
+          return true;
         }
         box = box.parentElement;
       }
     }
-    return 'NOT_FOUND';
-  }, { lbl: labelText, opt: optionMatch });
-
-  if (alreadySet !== 'OPENED') return alreadySet === 'SET';
-
-  await sleep(500);
-  const picked = await page.evaluate((opt) => {
-    const items = Array.from(document.querySelectorAll('[role="option"], .p-select-option, .p-dropdown-item'));
-    const match = items.find((el) => el.offsetParent !== null && (el.textContent || '').toUpperCase().includes(opt.toUpperCase()));
-    if (match) {
-      match.click();
-      return true;
-    }
     return false;
-  }, optionMatch);
+  }, { lbl: labelText, tag: tagName });
 
-  await sleep(700);
-  await waitUntilNoSpinner(page, 15000);
-  return picked;
+  if (!found) return false;
+  return selectPrimeVueOption(page, page.locator(`[data-spdt-dd="${tagName}"]`), optionMatch);
 }
 
 async function ensureFiltersSelected(page, opts) {
+  await closeAnyOpenOverlay(page);
   await selectPrimeVueDropdownByLabel(page, 'Provinsi', opts.provinsi);
   await selectPrimeVueDropdownByLabel(page, 'Kabupaten/Kota', opts.kabkota);
   await selectPrimeVueDropdownByLabel(page, 'Jenis Kuesioner', opts.kuesioner);
+  await closeAnyOpenOverlay(page);
 }
 
 async function goToEntriData(page, listUrl, opts) {
@@ -528,28 +561,11 @@ async function goToEntriData(page, listUrl, opts) {
 }
 
 async function searchAndFindSampleRow(page, sample) {
-  // Locate the "Cari" input inside Pencarian card specifically
-  const focused = await page.evaluate(() => {
-    const labels = Array.from(document.querySelectorAll('label, span, div, p')).filter((el) => {
-      if (el.children.length > 0 || el.offsetParent === null) return false;
-      return (el.textContent || '').trim().toUpperCase() === 'CARI';
-    });
-    for (const labelEl of labels) {
-      let box = labelEl.parentElement;
-      for (let d = 0; d < 3 && box; d += 1) {
-        const inp = box.querySelector('input');
-        if (inp) {
-          inp.setAttribute('data-spdt-bot-search', '1');
-          return true;
-        }
-        box = box.parentElement;
-      }
-    }
-    return false;
-  });
+  await closeAnyOpenOverlay(page);
 
-  const searchInput = focused
-    ? page.locator('input[data-spdt-bot-search="1"]').first()
+  const byId = page.locator('#sample-index-search');
+  const searchInput = (await byId.count() > 0)
+    ? byId.first()
     : page.locator('input[type="text"]').last();
 
   await searchInput.waitFor({ state: 'visible', timeout: 15000 });
@@ -561,7 +577,7 @@ async function searchAndFindSampleRow(page, sample) {
 
   // Also click search icon if present inside the same container
   await page.evaluate(() => {
-    const inp = document.querySelector('input[data-spdt-bot-search="1"]');
+    const inp = document.querySelector('#sample-index-search');
     const icon = inp?.parentElement?.querySelector('.pi-search, svg, button');
     if (icon && typeof icon.click === 'function') icon.click();
   });
