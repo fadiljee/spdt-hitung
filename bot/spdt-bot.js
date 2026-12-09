@@ -535,20 +535,31 @@ async function selectPrimeVueDropdownByLabel(page, labelText, optionMatch) {
 
 async function ensureFiltersSelected(page, opts) {
   await closeAnyOpenOverlay(page);
-  await selectPrimeVueDropdownByLabel(page, 'Provinsi', opts.provinsi);
-  await selectPrimeVueDropdownByLabel(page, 'Kabupaten/Kota', opts.kabkota);
-  await selectPrimeVueDropdownByLabel(page, 'Jenis Kuesioner', opts.kuesioner);
+  const c1 = await selectPrimeVueDropdownByLabel(page, 'Provinsi', opts.provinsi);
+  const c2 = await selectPrimeVueDropdownByLabel(page, 'Kabupaten/Kota', opts.kabkota);
+  const c3 = await selectPrimeVueDropdownByLabel(page, 'Jenis Kuesioner', opts.kuesioner);
   await closeAnyOpenOverlay(page);
+  if (c1 || c2 || c3) {
+    await waitUntilNoSpinner(page, 20000);
+    await sleep(1000);
+  }
 }
 
 async function goToEntriData(page, sampleUrl, opts) {
   const onSamplePage = /\/sample(\?|$|#)/i.test(page.url());
   if (!onSamplePage) {
-    await page.goto(sampleUrl, { waitUntil: 'domcontentloaded' });
+    // Give heavy Konsumsi page a short breather to finish teardown before navigating
+    await sleep(1200);
+    try {
+      await page.goto(sampleUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    } catch {
+      await sleep(2000);
+      await page.goto(sampleUrl, { waitUntil: 'commit', timeout: 60000 });
+    }
   }
-  await page.locator('#sample-index-search').waitFor({ state: 'visible', timeout: 30000 });
-  await waitUntilNoSpinner(page, 20000);
-  await sleep(600);
+  await page.locator('#sample-index-search').waitFor({ state: 'visible', timeout: 60000 });
+  await waitUntilNoSpinner(page, 25000);
+  await sleep(800);
   await ensureFiltersSelected(page, opts);
 }
 
@@ -751,7 +762,11 @@ async function main() {
         await ensureFiltersSelected(page, opts);
       }
 
-      const matches = await searchAndFindSampleRow(page, sample);
+      let matches = await searchAndFindSampleRow(page, sample);
+      if (matches.length === 0) {
+        await sleep(1500);
+        matches = await searchAndFindSampleRow(page, sample);
+      }
       if (matches.length === 0) {
         rec.note = 'Tidak ditemukan di daftar Entri Data';
         console.log(`  -> ${rec.note}`);
