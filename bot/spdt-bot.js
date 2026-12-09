@@ -711,9 +711,9 @@ async function main() {
     browser = await chromium.connectOverCDP(opts.cdp);
   } catch (err) {
     console.error(`\nGagal terhubung ke browser pada ${opts.cdp}.`);
-    console.error('Jalankan Brave dulu dengan perintah:');
-    console.error('  brave --remote-debugging-port=9222 --user-data-dir=/tmp/brave-spdt\n');
-    console.error('Lalu login SPDT NTP dan buka halaman Entri Data, kemudian jalankan bot lagi.');
+    console.error('Jalankan Google Chrome dulu dengan perintah:');
+    console.error('  google-chrome-stable --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-spdt\n');
+    console.error('Lalu login SPDT NTP dan buka halaman Entri Data (/sample), kemudian jalankan bot lagi.');
     process.exit(1);
   }
 
@@ -784,90 +784,113 @@ async function main() {
       rec.konsBefore = m.konsStatus;
       rec.prodAfter = m.prodStatus;
       rec.konsAfter = m.konsStatus;
-      console.log(`  Status awal -> Produksi: ${m.prodStatus} (${m.opProd}), Konsumsi: ${m.konsStatus} (${m.opKons})`);
-
-      if (m.prodStatus === 'CLEAN' && m.konsStatus === 'CLEAN') {
-        rec.note = 'Sudah CLEAN di web';
-        console.log('  -> Sudah CLEAN, lewati.');
-        records.push(rec);
-        writeCsvReport(reportPath, records);
-        writeCsvReport(latestPath, records);
-        continue;
-      }
+      console.log(`  Status tabel -> Produksi: ${m.prodStatus} (${m.opProd}), Konsumsi: ${m.konsStatus} (${m.opKons})`);
 
       const fixLogs = [];
       const remLogs = [];
 
-      // 1. Handle Produksi if ERROR
-      if (m.prodStatus === 'ERROR' && (opts.only === 'all' || opts.only === 'produksi')) {
-        console.log('  Membuka dokumen Produksi...');
+      // 1. ALWAYS open Produksi (do not trust outer status), validate & fix if errors appear
+      if (opts.only === 'all' || opts.only === 'produksi') {
+        console.log('  [Produksi] Membuka dokumen...');
         await page.locator('tbody tr').nth(m.rowIndex).locator('button').nth(0).click();
         await waitForDocumentTabs(page, 45000);
 
-        const openedTab = (await clickTabByText(page, /^Blok III(\s*A)?$/))
-          || (await clickTabByText(page, /Blok III/));
-        if (openedTab) {
-          const rowsLoaded = await waitForBlokIIIStable(page, 30000);
-          console.log(`  Blok III termuat (${rowsLoaded} baris bulanan).`);
-          for (let pass = 1; pass <= opts.maxPasses; pass += 1) {
-            const res = await scanAndFixBlokIII(page, opts.mode === 'auto-fix');
-            if (res.fixedCount > 0) {
-              fixLogs.push(`Prod Blok III: ${res.fixedCount} baris K7/K8`);
-              console.log(`  [Pass ${pass}] Blok III: ${res.fixedCount} baris diperbaiki.`);
-              if (opts.mode === 'auto-fix') {
-                await clickSaveWithValidation(page, 45000);
-              } else {
-                break;
-              }
-            } else {
-              break;
-            }
-          }
+        if (opts.mode === 'auto-fix') {
+          console.log('  [Produksi] Menekan Simpan (validasi)...');
+          await clickSaveWithValidation(page, 45000);
         }
-        const errInfo = await readErrorCountAndCodes(page);
+
+        let errInfo = await readErrorCountAndCodes(page);
+        console.log(`  [Produksi] Error setelah cek: ${errInfo.badgeCount ?? '?'} (invalid input: ${errInfo.invalidInputs})`);
+
         if (errInfo.badgeCount === 0) {
           rec.prodAfter = 'CLEAN';
+          console.log('  [Produksi] 0 error -> lanjut.');
         } else {
-          remLogs.push(`Prod sisa ${errInfo.badgeCount ?? '?'} error`);
-        }
-        await goToEntriData(page, listUrl, opts);
-      }
-
-      // 2. Handle Konsumsi if ERROR (with patient wait for slow PrimeVue rendering)
-      if (m.konsStatus === 'ERROR' && (opts.only === 'all' || opts.only === 'konsumsi')) {
-        const reMatches = await searchAndFindSampleRow(page, sample);
-        if (reMatches.length === 1) {
-          console.log('  Membuka dokumen Konsumsi (menunggu render PrimeVue)...');
-          await page.locator('tbody tr').nth(reMatches[0].rowIndex).locator('button').nth(1).click();
-          await waitForDocumentTabs(page, opts.konsTimeout);
-
-          const openedV = await clickTabByText(page, /^Blok V$/);
-          if (openedV) {
-            const rowsLoaded = await waitForBlokVStable(page, opts.konsTimeout);
-            console.log(`  Blok V selesai render (${rowsLoaded} baris komoditas).`);
+          const openedTab = (await clickTabByText(page, /^Blok III(\s*A)?$/))
+            || (await clickTabByText(page, /Blok III/));
+          if (openedTab) {
+            const rowsLoaded = await waitForBlokIIIStable(page, 30000);
+            console.log(`  [Produksi] Blok III termuat (${rowsLoaded} baris bulanan).`);
             for (let pass = 1; pass <= opts.maxPasses; pass += 1) {
-              const res = await scanAndFixBlokV(page, opts.mode === 'auto-fix');
+              const res = await scanAndFixBlokIII(page, opts.mode === 'auto-fix');
               if (res.fixedCount > 0) {
-                fixLogs.push(`Kons Blok V: ${res.fixedCount} baris pembulatan H-7`);
-                console.log(`  [Pass ${pass}] Blok V: ${res.fixedCount} baris pembulatan diperbaiki.`);
+                fixLogs.push(`Prod Blok III: ${res.fixedCount} baris K7/K8`);
+                console.log(`  [Produksi Pass ${pass}] ${res.fixedCount} baris diperbaiki.`);
                 if (opts.mode === 'auto-fix') {
-                  await clickSaveWithValidation(page, opts.konsTimeout);
+                  await clickSaveWithValidation(page, 45000);
+                  errInfo = await readErrorCountAndCodes(page);
+                  if (errInfo.badgeCount === 0) break;
                 } else {
                   break;
                 }
               } else {
-                if (res.skipped.length > 0) {
-                  remLogs.push(`Blok V skip: ${res.skipped.join('; ')}`);
-                }
                 break;
               }
             }
           }
-          const errInfo = await readErrorCountAndCodes(page);
+          errInfo = await readErrorCountAndCodes(page);
+          if (errInfo.badgeCount === 0) {
+            rec.prodAfter = 'CLEAN';
+          } else {
+            rec.prodAfter = 'ERROR';
+            remLogs.push(`Prod sisa ${errInfo.badgeCount ?? '?'} error`);
+          }
+        }
+        await goToEntriData(page, listUrl, opts);
+      }
+
+      // 2. ALWAYS open Konsumsi (do not trust outer status), validate & fix if errors appear
+      if (opts.only === 'all' || opts.only === 'konsumsi') {
+        const reMatches = await searchAndFindSampleRow(page, sample);
+        if (reMatches.length === 1) {
+          console.log('  [Konsumsi] Membuka dokumen (menunggu render PrimeVue)...');
+          await page.locator('tbody tr').nth(reMatches[0].rowIndex).locator('button').nth(1).click();
+          await waitForDocumentTabs(page, opts.konsTimeout);
+
+          if (opts.mode === 'auto-fix') {
+            console.log('  [Konsumsi] Menekan Simpan (validasi)...');
+            await clickSaveWithValidation(page, opts.konsTimeout);
+          }
+
+          let errInfo = await readErrorCountAndCodes(page);
+          console.log(`  [Konsumsi] Error setelah cek: ${errInfo.badgeCount ?? '?'} (invalid input: ${errInfo.invalidInputs})`);
+
           if (errInfo.badgeCount === 0) {
             rec.konsAfter = 'CLEAN';
+            console.log('  [Konsumsi] 0 error -> lanjut.');
           } else {
-            remLogs.push(`Kons sisa ${errInfo.badgeCount ?? '?'} error`);
+            const openedV = await clickTabByText(page, /^Blok V$/);
+            if (openedV) {
+              const rowsLoaded = await waitForBlokVStable(page, opts.konsTimeout);
+              console.log(`  [Konsumsi] Blok V selesai render (${rowsLoaded} baris komoditas).`);
+              for (let pass = 1; pass <= opts.maxPasses; pass += 1) {
+                const res = await scanAndFixBlokV(page, opts.mode === 'auto-fix');
+                if (res.fixedCount > 0) {
+                  fixLogs.push(`Kons Blok V: ${res.fixedCount} baris pembulatan H-7`);
+                  console.log(`  [Konsumsi Pass ${pass}] ${res.fixedCount} baris pembulatan diperbaiki.`);
+                  if (opts.mode === 'auto-fix') {
+                    await clickSaveWithValidation(page, opts.konsTimeout);
+                    errInfo = await readErrorCountAndCodes(page);
+                    if (errInfo.badgeCount === 0) break;
+                  } else {
+                    break;
+                  }
+                } else {
+                  if (res.skipped.length > 0) {
+                    remLogs.push(`Blok V skip: ${res.skipped.join('; ')}`);
+                  }
+                  break;
+                }
+              }
+            }
+            errInfo = await readErrorCountAndCodes(page);
+            if (errInfo.badgeCount === 0) {
+              rec.konsAfter = 'CLEAN';
+            } else {
+              rec.konsAfter = 'ERROR';
+              remLogs.push(`Kons sisa ${errInfo.badgeCount ?? '?'} error`);
+            }
           }
         }
       }

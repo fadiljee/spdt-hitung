@@ -4,12 +4,13 @@ Bot lokal untuk memproses daftar sampel dari Excel (mis. `Data/adinda.xlsx`), me
 
 ## Cara Pakai
 
-### 1. Buka Brave dengan Remote Debugging Port
-Tutup semua jendela Brave terlebih dahulu, lalu jalankan di terminal:
+### 1. Buka Google Chrome dengan Remote Debugging Port
+Tutup semua jendela Chrome terlebih dahulu, lalu jalankan di terminal:
 
 ```bash
-brave --remote-debugging-port=9222 --user-data-dir=/tmp/brave-spdt
+google-chrome-stable --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-spdt
 ```
+*(Jika di sistem Anda namanya `google-chrome` atau `flatpak run com.google.Chrome`, sesuaikan perintahnya.)*
 
 Login SPDT NTP seperti biasa di jendela Brave tersebut, lalu buka halaman **Entri Data** (pilih Provinsi & Kabupaten/Kota Anda terlebih dahulu).
 
