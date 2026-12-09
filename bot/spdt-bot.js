@@ -11,8 +11,9 @@ function parseArgs(argv) {
     cdp: 'http://127.0.0.1:9222',
     limit: 0,
     only: 'all', // 'all' | 'produksi' | 'konsumsi'
-    reloadEvery: 5,
+    reloadEvery: 4,
     maxPasses: 2,
+    konsTimeout: 60000, // 60s patient wait for slow Konsumsi rendering
   };
   for (const arg of argv.slice(2)) {
     if (arg.startsWith('--file=')) opts.file = arg.slice(7);
@@ -20,7 +21,8 @@ function parseArgs(argv) {
     else if (arg.startsWith('--cdp=')) opts.cdp = arg.slice(6);
     else if (arg.startsWith('--limit=')) opts.limit = Number(arg.slice(8)) || 0;
     else if (arg.startsWith('--only=')) opts.only = arg.slice(7);
-    else if (arg.startsWith('--reload-every=')) opts.reloadEvery = Number(arg.slice(15)) || 5;
+    else if (arg.startsWith('--reload-every=')) opts.reloadEvery = Number(arg.slice(15)) || 4;
+    else if (arg.startsWith('--timeout=')) opts.konsTimeout = Number(arg.slice(10)) || 60000;
   }
   return opts;
 }
@@ -45,6 +47,8 @@ function writeCsvReport(filePath, records) {
     'Desa',
     'Dokumen',
     'NamaSampel',
+    'OperatorProduksi',
+    'OperatorKonsumsi',
     'StatusProduksiAwal',
     'StatusKonsumsiAwal',
     'StatusProduksiAkhir',
@@ -61,6 +65,8 @@ function writeCsvReport(filePath, records) {
       r.desa,
       r.dokumen,
       r.namaSampel,
+      r.opProd,
+      r.opKons,
       r.prodBefore,
       r.konsBefore,
       r.prodAfter,
@@ -73,7 +79,110 @@ function writeCsvReport(filePath, records) {
   fs.writeFileSync(filePath, lines.join('\n') + '\n', 'utf8');
 }
 
-// --- In-Page Fixers (executed inside SPDT NTP tab via page.evaluate) ---
+// --- Patient Wait Helpers (critical for slow PrimeVue Konsumsi rendering) ---
+async function waitUntilNoSpinner(page, timeoutMs = 45000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const busy = await page.evaluate(() => {
+      const spinners = document.querySelectorAll(
+        '.p-progressspinner, .p-datatable-loading-overlay, .pi-spinner, [aria-busy="true"]',
+      );
+      return Array.from(spinners).some((el) => el.offsetParent !== null);
+    });
+    if (!busy) return true;
+    await sleep(400);
+  }
+  return false;
+}
+
+async function waitForDocumentTabs(page, timeoutMs = 45000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const ready = await page.evaluate(() => {
+      const tabs = Array.from(document.querySelectorAll('[role="tab"], .p-tab, button'));
+      return tabs.some((el) => el.offsetParent !== null && /Blok\s*(I-II|III|V)/i.test((el.textContent || '').trim()));
+    });
+    if (ready) {
+      await waitUntilNoSpinner(page, Math.max(5000, deadline - Date.now()));
+      await sleep(600);
+      return true;
+    }
+    await sleep(400);
+  }
+  return false;
+}
+
+async function waitForBlokVStable(page, timeoutMs = 60000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastCount = -1;
+  let stableTicks = 0;
+
+  while (Date.now() < deadline) {
+    const state = await page.evaluate(() => {
+      const sel = 'input.p-inputnumber-input:not(:disabled), input[role="spinbutton"]:not(:disabled)';
+      const spinners = document.querySelectorAll('.p-progressspinner, .pi-spinner, [aria-busy="true"]');
+      const busy = Array.from(spinners).some((el) => el.offsetParent !== null);
+      let rowCount = 0;
+      document.querySelectorAll('tr').forEach((tr) => {
+        if (tr.offsetParent !== null && tr.querySelectorAll(sel).length >= 16) {
+          rowCount += 1;
+        }
+      });
+      return { busy, rowCount };
+    });
+
+    if (!state.busy && state.rowCount > 0) {
+      if (state.rowCount === lastCount) {
+        stableTicks += 1;
+        if (stableTicks >= 3) return state.rowCount; // stable for ~1.5s
+      } else {
+        lastCount = state.rowCount;
+        stableTicks = 0;
+      }
+    }
+    await sleep(500);
+  }
+  return Math.max(0, lastCount);
+}
+
+async function waitForBlokIIIStable(page, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastCount = -1;
+  let stableTicks = 0;
+
+  while (Date.now() < deadline) {
+    const state = await page.evaluate(() => {
+      const monthRe = /^(Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember)\s+\d{4}$/i;
+      const spinners = document.querySelectorAll('.p-progressspinner, .pi-spinner, [aria-busy="true"]');
+      const busy = Array.from(spinners).some((el) => el.offsetParent !== null);
+      let rowCount = 0;
+      document.querySelectorAll('tr').forEach((tr) => {
+        if (tr.offsetParent === null) return;
+        for (const cell of tr.children) {
+          if (monthRe.test((cell.textContent || '').trim())) {
+            rowCount += 1;
+            break;
+          }
+        }
+      });
+      return { busy, rowCount };
+    });
+
+    if (!state.busy && state.rowCount > 0) {
+      if (state.rowCount === lastCount) {
+        stableTicks += 1;
+        if (stableTicks >= 2) return state.rowCount;
+      } else {
+        lastCount = state.rowCount;
+        stableTicks = 0;
+      }
+    }
+    await sleep(400);
+  }
+  return Math.max(0, lastCount);
+}
+
+// --- In-Page Fixers ---
 async function scanAndFixBlokV(page, applyFix) {
   return page.evaluate(async (shouldFix) => {
     const INPUT_SELECTOR = 'input.p-inputnumber-input:not(:disabled), input[role="spinbutton"]:not(:disabled)';
@@ -127,7 +236,7 @@ async function scanAndFixBlokV(page, applyFix) {
       el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: formatted }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       el.blur();
-      await sleepIn(50);
+      await sleepIn(70);
     }
 
     const trs = Array.from(document.querySelectorAll('tr')).filter((tr) => tr.offsetParent !== null);
@@ -159,7 +268,6 @@ async function scanAndFixBlokV(page, applyFix) {
       const e147 = !tVal.empty && diff147 !== 0;
       if (!e146 && !e147) continue;
 
-      // Safety checks: skip comma suspect (~10x/0.1x) or decimal Rp
       const hasDecimalVal = val.some((v) => v % 100 !== 0) || (!tVal.empty && tVal.value % 100 !== 0);
       const posQty = qty.filter((q) => q > 0);
       let commaSuspect = false;
@@ -249,7 +357,7 @@ async function scanAndFixBlokIII(page, applyFix) {
       el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: formatted }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       el.blur();
-      await sleepIn(50);
+      await sleepIn(70);
     }
 
     const theadText = Array.from(document.querySelectorAll('thead')).map((e) => e.textContent || '').join(' ').toUpperCase();
@@ -297,7 +405,6 @@ async function scanAndFixBlokIII(page, applyFix) {
 
 async function readErrorCountAndCodes(page) {
   return page.evaluate(() => {
-    // Bottom-left error badge (PrimeVue badge on list icon)
     const badge = document.querySelector('.p-badge-danger, .p-overlaybadge .p-badge, button .p-badge');
     const count = badge ? Number((badge.textContent || '').trim()) : null;
     const invalidCount = document.querySelectorAll('input.p-invalid, input[aria-invalid="true"]').length;
@@ -319,12 +426,11 @@ async function clickTabByText(page, regex) {
     }
     return false;
   }, regex.source);
-  if (clicked) await sleep(900);
+  if (clicked) await sleep(600);
   return clicked;
 }
 
-async function clickSaveWithValidation(page) {
-  // Click the green Save icon button next to "Simpan tanpa validasi" (NOT "Simpan tanpa validasi")
+async function clickSaveWithValidation(page, timeoutMs = 45000) {
   const clicked = await page.evaluate(() => {
     const noValBtn = Array.from(document.querySelectorAll('button')).find((b) =>
       /simpan tanpa validasi/i.test((b.textContent || '').trim()),
@@ -344,58 +450,96 @@ async function clickSaveWithValidation(page) {
     }
     return false;
   });
-  if (clicked) {
-    await sleep(2500);
-  }
-  return clicked;
+  if (!clicked) return false;
+
+  // Wait patiently for save + server validation to finish
+  await sleep(1200);
+  await waitUntilNoSpinner(page, timeoutMs);
+  await sleep(1200);
+  return true;
 }
 
 async function goToEntriData(page, listUrl) {
   if (listUrl && !page.url().includes('/entri')) {
     await page.goto(listUrl, { waitUntil: 'domcontentloaded' });
-    await sleep(1500);
-    return;
+  } else {
+    await page.evaluate(() => {
+      const link = Array.from(document.querySelectorAll('a, button, span')).find((el) =>
+        /^entri data$/i.test((el.textContent || '').trim()),
+      );
+      if (link) link.click();
+    });
   }
-  const navClicked = await page.evaluate(() => {
-    const link = Array.from(document.querySelectorAll('a, button, span')).find((el) =>
-      /^entri data$/i.test((el.textContent || '').trim()),
-    );
-    if (link) {
-      link.click();
-      return true;
-    }
-    return false;
-  });
-  if (navClicked) await sleep(1500);
+  await waitUntilNoSpinner(page, 20000);
+  await sleep(800);
 }
 
 async function searchAndFindSampleRow(page, sample) {
-  // Type sample name into "Cari" input on Entri Data page
   const searchInput = page.locator('input[type="text"]').last();
+  await searchInput.waitFor({ state: 'visible', timeout: 15000 });
   await searchInput.click();
   await searchInput.fill('');
   await searchInput.fill(sample.namaSampel);
   await searchInput.press('Enter');
-  await sleep(1400);
+
+  // Wait for table to update & finish loading
+  await sleep(900);
+  await waitUntilNoSpinner(page, 20000);
+  await sleep(700);
 
   return page.evaluate((target) => {
+    // Map column indices dynamically from <thead> so empty status cells never shift indices
+    const headers = Array.from(document.querySelectorAll('thead th')).map((th) =>
+      (th.textContent || '').replace(/\s+/g, ' ').trim().toUpperCase(),
+    );
+    const idxNama = headers.findIndex((h) => h.includes('NAMA KRT'));
+    const idxKues = headers.findIndex((h) => h.includes('JENIS KUESIONER'));
+    const idxStatProd = headers.findIndex((h) => h.includes('STATUS PRODUKSI'));
+    const idxOpProd = headers.findIndex((h) => h.includes('OPERATOR ENTRI PRODUKSI'));
+    const idxStatKons = headers.findIndex((h) => h.includes('STATUS KONSUMSI'));
+    const idxOpKons = headers.findIndex((h) => h.includes('OPERATOR ENTRI KONSUMSI'));
+
     const rows = Array.from(document.querySelectorAll('tbody tr')).filter((tr) => tr.offsetParent !== null);
     const matches = [];
-    for (let i = 0; i < rows.length; i += 1) {
-      const txt = (rows[i].textContent || '').toUpperCase();
-      if (!txt.includes(target.namaSampel.toUpperCase())) continue;
-      if (target.dokumen && !txt.includes(target.dokumen.toUpperCase())) continue;
+    const targetName = target.namaSampel.toUpperCase();
+    const targetDok = (target.dokumen || '').toUpperCase();
+    const targetOp = (target.pengentri || '').trim().toUpperCase();
 
-      const tags = Array.from(rows[i].querySelectorAll('.p-tag, span')).map((s) => (s.textContent || '').trim().toUpperCase());
-      const statusTags = tags.filter((t) => t === 'CLEAN' || t === 'ERROR');
-      const buttons = rows[i].querySelectorAll('button');
+    for (let i = 0; i < rows.length; i += 1) {
+      const cells = Array.from(rows[i].children);
+      if (cells.length < 10) continue;
+
+      const cellTxt = (idx) => (idx >= 0 && cells[idx] ? (cells[idx].textContent || '').replace(/\s+/g, ' ').trim() : '');
+      const nama = cellTxt(idxNama >= 0 ? idxNama : 4).toUpperCase();
+      const kues = cellTxt(idxKues >= 0 ? idxKues : 7).toUpperCase();
+      const prodStatus = cellTxt(idxStatProd >= 0 ? idxStatProd : 8).toUpperCase() || 'KOSONG';
+      const opProd = cellTxt(idxOpProd >= 0 ? idxOpProd : 9);
+      const konsStatus = cellTxt(idxStatKons >= 0 ? idxStatKons : 10).toUpperCase() || 'KOSONG';
+      const opKons = cellTxt(idxOpKons >= 0 ? idxOpKons : 11);
+
+      if (!nama.includes(targetName)) continue;
+      if (targetDok && kues && kues !== targetDok) continue;
+
+      const opMatch = Boolean(
+        targetOp && (opProd.toUpperCase().includes(targetOp) || opKons.toUpperCase().includes(targetOp)),
+      );
+
       matches.push({
         rowIndex: i,
-        prodStatus: statusTags[0] || 'UNKNOWN',
-        konsStatus: statusTags[1] || 'UNKNOWN',
-        buttonCount: buttons.length,
-        rowText: txt.replace(/\s+/g, ' ').slice(0, 140),
+        nama,
+        kues,
+        prodStatus,
+        opProd,
+        konsStatus,
+        opKons,
+        opMatch,
       });
+    }
+
+    // If multiple rows share the same name & dokumen, prefer the one matching Pengentri (e.g. Adinda)
+    if (matches.length > 1) {
+      const opFiltered = matches.filter((m) => m.opMatch);
+      if (opFiltered.length === 1) return opFiltered;
     }
     return matches;
   }, sample);
@@ -451,6 +595,8 @@ async function main() {
 
     const rec = {
       ...sample,
+      opProd: '-',
+      opKons: '-',
       prodBefore: '-',
       konsBefore: '-',
       prodAfter: '-',
@@ -465,7 +611,8 @@ async function main() {
       if (i > 0 && i % opts.reloadEvery === 0) {
         console.log('  [RAM] Refresh halaman Entri Data...');
         await page.reload({ waitUntil: 'domcontentloaded' });
-        await sleep(1500);
+        await waitUntilNoSpinner(page, 20000);
+        await sleep(1000);
       }
 
       const matches = await searchAndFindSampleRow(page, sample);
@@ -487,29 +634,44 @@ async function main() {
       }
 
       const m = matches[0];
+      rec.opProd = m.opProd;
+      rec.opKons = m.opKons;
       rec.prodBefore = m.prodStatus;
       rec.konsBefore = m.konsStatus;
       rec.prodAfter = m.prodStatus;
       rec.konsAfter = m.konsStatus;
-      console.log(`  Status awal -> Produksi: ${m.prodStatus}, Konsumsi: ${m.konsStatus}`);
+      console.log(`  Status awal -> Produksi: ${m.prodStatus} (${m.opProd}), Konsumsi: ${m.konsStatus} (${m.opKons})`);
+
+      if (m.prodStatus === 'CLEAN' && m.konsStatus === 'CLEAN') {
+        rec.note = 'Sudah CLEAN di web';
+        console.log('  -> Sudah CLEAN, lewati.');
+        records.push(rec);
+        writeCsvReport(reportPath, records);
+        writeCsvReport(latestPath, records);
+        continue;
+      }
 
       const fixLogs = [];
       const remLogs = [];
 
       // 1. Handle Produksi if ERROR
       if (m.prodStatus === 'ERROR' && (opts.only === 'all' || opts.only === 'produksi')) {
+        console.log('  Membuka dokumen Produksi...');
         await page.locator('tbody tr').nth(m.rowIndex).locator('button').nth(0).click();
-        await sleep(2200);
+        await waitForDocumentTabs(page, 45000);
 
         const openedTab = (await clickTabByText(page, /^Blok III(\s*A)?$/))
           || (await clickTabByText(page, /Blok III/));
         if (openedTab) {
+          const rowsLoaded = await waitForBlokIIIStable(page, 30000);
+          console.log(`  Blok III termuat (${rowsLoaded} baris bulanan).`);
           for (let pass = 1; pass <= opts.maxPasses; pass += 1) {
             const res = await scanAndFixBlokIII(page, opts.mode === 'auto-fix');
             if (res.fixedCount > 0) {
               fixLogs.push(`Prod Blok III: ${res.fixedCount} baris K7/K8`);
+              console.log(`  [Pass ${pass}] Blok III: ${res.fixedCount} baris diperbaiki.`);
               if (opts.mode === 'auto-fix') {
-                await clickSaveWithValidation(page);
+                await clickSaveWithValidation(page, 45000);
               } else {
                 break;
               }
@@ -527,21 +689,25 @@ async function main() {
         await goToEntriData(page, listUrl);
       }
 
-      // 2. Handle Konsumsi if ERROR
+      // 2. Handle Konsumsi if ERROR (with patient wait for slow PrimeVue rendering)
       if (m.konsStatus === 'ERROR' && (opts.only === 'all' || opts.only === 'konsumsi')) {
         const reMatches = await searchAndFindSampleRow(page, sample);
         if (reMatches.length === 1) {
+          console.log('  Membuka dokumen Konsumsi (menunggu render PrimeVue)...');
           await page.locator('tbody tr').nth(reMatches[0].rowIndex).locator('button').nth(1).click();
-          await sleep(2500);
+          await waitForDocumentTabs(page, opts.konsTimeout);
 
           const openedV = await clickTabByText(page, /^Blok V$/);
           if (openedV) {
+            const rowsLoaded = await waitForBlokVStable(page, opts.konsTimeout);
+            console.log(`  Blok V selesai render (${rowsLoaded} baris komoditas).`);
             for (let pass = 1; pass <= opts.maxPasses; pass += 1) {
               const res = await scanAndFixBlokV(page, opts.mode === 'auto-fix');
               if (res.fixedCount > 0) {
                 fixLogs.push(`Kons Blok V: ${res.fixedCount} baris pembulatan H-7`);
+                console.log(`  [Pass ${pass}] Blok V: ${res.fixedCount} baris pembulatan diperbaiki.`);
                 if (opts.mode === 'auto-fix') {
-                  await clickSaveWithValidation(page);
+                  await clickSaveWithValidation(page, opts.konsTimeout);
                 } else {
                   break;
                 }
