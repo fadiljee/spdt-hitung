@@ -107,12 +107,12 @@ async function waitUntilNoSpinner(page, timeoutMs = 30000) {
   while (Date.now() < deadline) {
     const busy = await page.evaluate(() => {
       const spinners = document.querySelectorAll(
-        '.p-progressspinner, .p-datatable-loading-overlay, .pi-spinner, [aria-busy="true"]',
+        '.p-datatable-mask, .p-overlay-mask, .p-progressspinner, .p-datatable-loading-overlay, .pi-spinner, [aria-busy="true"]',
       );
       return Array.from(spinners).some((el) => el.offsetParent !== null);
     });
     if (!busy) return true;
-    await sleep(300);
+    await sleep(250);
   }
   return false;
 }
@@ -274,12 +274,19 @@ async function scrapeAllSamplePages(opts) {
     await waitUntilNoSpinner(page, 20000);
   }
 
-  // Go to first page if not already on page 1
-  const firstBtn = page.locator('button.p-paginator-first:not(:disabled)').first();
-  if ((await firstBtn.count()) > 0 && !(await firstBtn.isDisabled())) {
-    await firstBtn.click();
-    await sleep(800);
-    await waitUntilNoSpinner(page, 15000);
+  await waitUntilNoSpinner(page, 20000);
+  await sleep(400);
+
+  // Go to first page only if not already on page 1
+  const firstBtn = page.locator('button.p-paginator-first').first();
+  if ((await firstBtn.count()) > 0 && (await firstBtn.isEnabled())) {
+    try {
+      await firstBtn.click({ timeout: 4000 });
+      await sleep(500);
+      await waitUntilNoSpinner(page, 15000);
+    } catch {
+      // Already became disabled (on page 1)
+    }
   }
 
   const scraped = [];
